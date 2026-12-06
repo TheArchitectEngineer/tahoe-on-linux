@@ -25,7 +25,12 @@ tools/diag/shm_fugas.py --help
 | Herramienta | Para qué sirve | Ejemplo |
 |---|---|---|
 | `tahoe-run/build.sh` | Compila el emulador 100 % Rust en un binario estático sin PIE usando las cabeceras de XNU. | `tahoe-run/build.sh /ruta/a/xnu` |
-| `tools/macos-shell.sh` | Abre `/bin/bash` de macOS 26 sobre Linux (sin servicios o unido a `launchd` PID 1 con `--launchd`, con acceso a Linux en `/Volumes/Linux` por omisión en `ro`, `--linux-rw` o `--sin-linux`). | `tools/macos-shell.sh --launchd -c 'launchctl list'` |
+| `tools/macos-shell.sh` | Abre `/bin/bash` de macOS 26 sobre Linux (sin servicios o unido a `launchd` PID 1 con `--launchd`, con acceso a Linux en `/Volumes/Linux` por omisión en `ro`, `--linux-rw`, `--sin-linux` y `--sin-puente`). | `tools/macos-shell.sh --launchd -c 'launchctl list'` |
+| `tahoe-bridge/empaquetar.sh` | Compila el binario Mach-O invitado `limac-bridge` (100 % Rust `no_std`, sin Xcode) y lo deja listo para inyección automática en `/usr/local/bin/limac-bridge`. | `tahoe-bridge/empaquetar.sh` |
+| `tahoe-audio/empaquetar.sh` | Compila el driver CoreAudio HAL `TahoeAudio.driver` (100 % Rust `no_std`, sin Xcode) para enviar audio de `coreaudiod` a Linux. | `tahoe-audio/empaquetar.sh` |
+| `tools/tahoe_bridge_srv.py` | Servidor Linux de puentes (`ping`, `info`, portapapeles Wayland/X11, `open` → `xdg-open`, `notify-send` y plugins Python en `~/.config/limac/bridges/*.py`). | `python3 tools/tahoe_bridge_srv.py --help` |
+| `tools/tahoe_audio_srv.py` | Servidor receptor de audio PCM en Linux (`pw-cat` PipeWire → `pacat` PulseAudio → `aplay` ALSA, o captura `--wav --stats`). | `python3 tools/tahoe_audio_srv.py --help` |
+| `tools/nuevo-puente.py` | Generador de plantillas para crear nuevos puentes Linux ↔ macOS sin Xcode (`--tipo cli`, `plugin`, `hal` o `bundle`). También disponible como `limac bridge new`. | `python3 tools/nuevo-puente.py mi-puente --tipo cli` |
 | `tools/volsize.sh` | Mide el tamaño real de `Data` y `Preboot` en un macOS completo y lo guarda en `<TAHOE_ROOT>/.tahoe-volsize` para que `diskutil apfs list` muestre capacidades exactas. | `tools/volsize.sh "$TAHOE_ROOT"` |
 | `tools/sync_red_macos.py` | Sincroniza o inspecciona (`--estado`, `--dns IP`, `--solo-resolv`) la configuración de red/DNS de Linux hacia `preferences.plist` y `resolv.conf` en `TAHOE_ROOT`. | `python3 tools/sync_red_macos.py --estado "$TAHOE_ROOT"` |
 | `tools/smbios.sh` | Genera identidad de Mac (modelo, número de serie, UUID) para pruebas fuera del modelo ficticio. | `tools/smbios.sh --help` |
@@ -98,6 +103,9 @@ Las utilidades específicas de Colab viven separadas en [`tools/colab/`](../tool
 - `TAHOE_CACHE_DIR`: caché del desplazamiento (*slide*) de `dyld_shared_cache` (por omisión `~/.cache/tahoe-run`).
 - `TAHOE_LOGFILE`: archivo de registro del emulador (por omisión `/tmp/tahoe-shell-$USER.log`).
 - `TAHOE_LINUX_ROOT`: controla el acceso unificado a la raíz de Linux en `/Volumes/Linux` (`ro` por omisión, `rw` para lectura/escritura o `off` para desactivarlo).
+- `TAHOE_OVERLAYS`: lista `ruta_guest=ruta_host[:...]` para inyectar archivos, binarios Mach-O o bundles/drivers en macOS sin modificar la imagen (con soporte en `readdir` y `getattrlistbulk`).
+- `TAHOE_BRIDGE` / `TAHOE_BRIDGE_SOCK` / `TAHOE_BRIDGE_PLUGINS` / `TAHOE_BRIDGE_HEADLESS`: controlan el servidor de puentes `tools/tahoe_bridge_srv.py` (`TAHOE_BRIDGE=0` o `--sin-puente` para desactivarlo).
+- `TAHOE_AUDIO` / `TAHOE_AUDIO_SOCK` / `TAHOE_AUDIO_WAV` / `TAHOE_AUDIO_BACKEND`: controlan el driver CoreAudio HAL `TahoeAudio.driver` y el servidor de audio Linux (`TAHOE_AUDIO=0` para desactivarlo).
 - `TAHOE_VOLFILE`: archivo opcional con tamaños precalculados (`data` y `preboot`) generados por `tools/volsize.sh`.
 - `DEPURAR=1`: pasa `--depurar` a `macos-shell.sh` para que `recoveryosd` no reinicie ante fallos.
 - `TAHOE_BOOT_WAIT`: segundos de espera inicial tras arrancar `launchd` (por omisión 10–16 s).

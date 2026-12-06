@@ -70,7 +70,7 @@ WindowServer Anonymous: 35.2 MB -> 35.3 MB (0.0 MB más)
 
 - **Ergonomía modal estilo LazyVim / Neovim + soporte completo de ratón:** Dashboard ASCII centrado sin cajas, pestañas reales de búferes estilo `bufferline.nvim` con botón de cierre (`×`), árbol `Neo-tree` plegable (`e`), buscador difuso flotante `Telescope` (`/` o `f`), menú líder `<Space>` (`Which-Key`), línea de comandos flotante estilo `Noice` (`:`), cambio de idioma EN/ES en vivo (`L` / `:lang es|en`), hover + clic + rueda de ratón y cesión limpia de PTY para la shell interactiva de macOS.
 - **Asistente interactivo de configuración (Automático en 1 clic o Manual):** `limac setup` / `:setup` (respaldado por [`tools/auto_setup.py`](tools/auto_setup.py)) ofrece un modo automático fácil (descarga `macrecovery.py`, baja la Recovery oficial de Apple macOS 26, compila `tahoe-run` y `hfstar`, detecta particiones HFS+ GPT/APM, extrae `Data` y guarda `~/.config/limac/config`) o modo manual paso a paso.
-- **Subcomandos CLI para terminal y scripts (todos admiten `-h` / `--help`):** `limac` (TUI), `limac setup [--auto]`, `limac status`, `limac doctor`, `limac shell`, `limac clt`, `limac net`, `limac shm`, `limac battery`, `limac diag`, `limac build`, `limac tools`.
+- **Subcomandos CLI para terminal y scripts (todos admiten `-h` / `--help`):** `limac` (TUI), `limac setup [--auto]`, `limac status`, `limac doctor`, `limac shell`, `limac clt`, `limac net`, `limac shm`, `limac bridge`, `limac battery`, `limac diag`, `limac build`, `limac tools`.
 
 ---
 
@@ -83,6 +83,7 @@ WindowServer Anonymous: 35.2 MB -> 35.3 MB (0.0 MB más)
 | **CLI/TUI unificado (`limac`)** | Binario único en Rust de ~1,5 MB (`ratatui` + `crossterm` + `clap`) con ergonomía LazyVim, cambio EN/ES en vivo, `doctor` del anfitrión, asistente automático y envoltorio completo de `tools/`. | [`limac-cli.yml`](.github/workflows/limac-cli.yml) |
 | **`launchd` PID 1 y shell completa** | Arranca el `launchd` real de Apple como PID 1 (**408 servicios registrados, 120 activos**) con **`pbcopy`/`pbpaste`** nativos (`com.apple.pboard` auto-arrancado), `top` e `iostat` reales, y trampas anidadas POSIX verificadas en `/bin/zsh` y `/bin/dash` (`25/26` en la suite de shell). `shell_survey.sh` (82 órdenes × 2 pasadas): **79/80 disponibles OK** con CLT (`78/80` sin CLT), `0 COLGADA`, `0 SEÑAL`. | [`validacion_shell_100.out`](tools/colab/logs/validacion_shell_100.out) |
 | **Audio real (CoreAudio → Linux)** | `AudioServerPlugIn` CoreAudio HAL **100 % Rust `no_std`** (`tahoe-audio` / `TahoeAudio.driver`, compilado sin Xcode/SDK) que expone **Tahoe Linux Audio** (`48 kHz` estéreo `Float32`, salida predeterminada) y envía PCM real a **PipeWire (`pw-cat`) / PulseAudio (`pacat`) / ALSA (`aplay`) / WAV** vía `tools/tahoe_audio_srv.py`. Verificado de punta a punta con `afplay Glass.aiff` + `Ping.aiff` (`221 760` tramas, `peak=0.2965`, `rms=0.0190`). | [`tahoe-audio/LEEME.md`](tahoe-audio/LEEME.md) |
+| **Puentes Linux ↔ macOS y SDK** | Overlays genéricos **`TAHOE_OVERLAYS`** en `tahoe-run` + **`tahoe-bridge`** (SDK Mach-O Rust `no_std` y CLI `/usr/local/bin/limac-bridge`, compilado en 0,3 s sin Xcode) + **`tools/tahoe_bridge_srv.py`** (**portapapeles** Wayland/X11 ↔ macOS, **`open` → `xdg-open`** con traducción de `/Volumes/Linux`, **`notify-send`** y plugins Python de usuario en `~/.config/limac/bridges/`) + generador **`tools/nuevo-puente.py`** / **`limac bridge new`** (`cli`, `plugin`, `hal`, `bundle`). | [`validacion_puentes.out`](tools/colab/logs/validacion_puentes.out) |
 | **Red y DNS automáticos al arranque** | `configd` (`IPConfiguration` + `IPMonitor`) + `/dev/bpf*` virtual con respuestas ARP reales + `SIOC*` de XNU + `PF_ROUTE` + NECP: en arranque limpio alcanza `IsPublished: TRUE`, `RouterARPVerified: TRUE`, `scutil --dns` `Reachable`, `dig`/`dscacheutil` resuelven IPv4 y **`curl -fsSLI https://example.com` → `HTTP/2 200`**. | [`validacion_red_auto.out`](tools/colab/logs/validacion_red_auto.out) |
 | **Introspección y scripting** | `lsof` (archivos, PTY, sockets IPv4/IPv6, listado global con `launchd`), `vmmap -summary` (propio e inter-proceso sobre `bash` y `launchd` PID 1), `powermetrics -n 1 -i 100`, `JavaScriptCore` (`jsc` JIT + Wasm), `osascript` (AppleScript y JXA + Foundation), `ruby 2.6.10`, `sqlite3`, `zsh`. | [`validacion_vmmap.out`](tools/colab/logs/validacion_vmmap.out) |
 | **Puente IOKit Linux, discos y llaveros** | `TahoeLinuxHostBridge` (kernel/CPU/RAM/distro de Linux en vivo), `AppleSmartBattery`, `disk2`/`disk2s1` montado en `/Volumes/Linux` (`ro` por omisión, `--linux-rw`, `--sin-linux`). `diskutil_completo.sh` **11/11** (`APFS Capacity Consumed` con tamaños reales), `iokit_linux.sh` **9/9**, desbloqueo de `System.keychain` OK y `0` huérfanos en `/dev/shm`. | [`validacion_clt.out`](tools/colab/logs/validacion_clt.out) |
@@ -134,6 +135,8 @@ export LIMAC_ROOT=/ruta/a/macos26
 ./limac/target/release/limac shell --launchd -c 'launchctl list | head && curl -fsSLI https://example.com'
 ./limac/target/release/limac clt install
 ./limac/target/release/limac clt test --barrido
+./limac/target/release/limac bridge build --all
+./limac/target/release/limac bridge new mi-puente --tipo cli
 ./limac/target/release/limac battery
 ```
 
@@ -148,7 +151,8 @@ export LIMAC_ROOT=/ruta/a/macos26
 | [`tahoe-gpu/`](tahoe-gpu/) | Servidor GPU Vulkan en Rust y traductor de shaders Apple Metal AIR → SPIR-V. |
 | [`tahoe-metal/`](tahoe-metal/) | Bundle driver Metal 2 invitado (`TahoeMetal.bundle`) que conecta Metal de macOS con `tahoe-gpu`. |
 | [`tahoe-audio/`](tahoe-audio/) | `AudioServerPlugIn` CoreAudio HAL 100 % Rust `no_std` (`TahoeAudio.driver`) que envía el audio PCM de `coreaudiod` a PipeWire/PulseAudio/ALSA en Linux (`tools/tahoe_audio_srv.py`). |
-| [`tools/`](tools/) | 63 utilidades CLI subyacentes (todas admiten `-h` / `--help`) orquestadas por `limac`. |
+| [`tahoe-bridge/`](tahoe-bridge/) | SDK Mach-O invitado 100 % Rust `no_std` y CLI `/usr/local/bin/limac-bridge` (portapapeles, `xdg-open`, `notify-send`, plugins Linux con `tools/tahoe_bridge_srv.py` y `tools/nuevo-puente.py`). |
+| [`tools/`](tools/) | 66 utilidades CLI subyacentes (todas admiten `-h` / `--help`) orquestadas por `limac`, incluidos el servidor de puentes, el servidor de audio y el generador de puentes. |
 | [`docs/`](docs/) | Documentación técnica detallada, guía completa histórica ([`docs/guia-completa.md`](docs/guia-completa.md)), informes de validación y registros literales de Colab (`tools/colab/logs/`). |
 
 > **Nota sobre la documentación:** los comentarios del código y las notas técnicas detalladas en [`docs/`](docs/) están en español. Consulta [`README.md`](README.md) (versión en inglés), la [guía técnica completa (`docs/guia-completa.md`)](docs/guia-completa.md), la [referencia de herramientas (`docs/herramientas.md`)](docs/herramientas.md) y los [informes de validación (`docs/inventario-recovery-colab.md`)](docs/inventario-recovery-colab.md).

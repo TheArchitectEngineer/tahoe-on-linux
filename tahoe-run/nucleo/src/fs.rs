@@ -27,6 +27,7 @@ pub const METAL_GUEST: &[u8] = b"/System/Library/Extensions/TahoeMetal.bundle";
 pub const AUDIO_GUEST: &[u8] = b"/Library/Audio/Plug-Ins/HAL/TahoeAudio.driver";
 pub const AUDIO_DATA_GUEST: &[u8] = b"/System/Volumes/Data/Library/Audio/Plug-Ins/HAL/TahoeAudio.driver";
 pub const LINUX_MOUNT_GUEST: &[u8] = b"/Volumes/Linux";
+pub const MAX_OVERLAYS: usize = 16;
 
 /// Modo de exposición de la raíz de Linux dentro de macOS (`/Volumes/Linux`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -301,6 +302,82 @@ pub fn sufijo_audio_anfitrion<'a>(host: &'a [u8], dir: &[u8]) -> Option<&'a [u8]
     }
     let rest = host.strip_prefix(dir)?;
     let rest = rest.strip_prefix(b"/TahoeAudio.driver")?;
+    if rest.is_empty() || rest[0] == b'/' {
+        Some(rest)
+    } else {
+        None
+    }
+}
+
+fn quitar_barras_fin(mut s: &[u8]) -> &[u8] {
+    while s.len() > 1 && s.last() == Some(&b'/') {
+        s = &s[..s.len() - 1];
+    }
+    s
+}
+
+/// Parsea `TAHOE_OVERLAYS` con formato `ruta_invitado=ruta_anfitrion[:...]`.
+/// Ignora entradas vacías o que no empiecen por `/`. Devuelve cuántas reglas válidas se guardaron.
+pub fn parsear_overlays<'a>(spec: &'a [u8], out: &mut [(&'a [u8], &'a [u8]); MAX_OVERLAYS]) -> usize {
+    let mut n = 0usize;
+    for item in spec.split(|&b| b == b':') {
+        if n >= MAX_OVERLAYS {
+            break;
+        }
+        let Some(eq) = item.iter().position(|&b| b == b'=') else {
+            continue;
+        };
+        let g = quitar_barras_fin(&item[..eq]);
+        let h = quitar_barras_fin(&item[eq + 1..]);
+        if g.len() < 2 || h.len() < 2 || g[0] != b'/' || h[0] != b'/' {
+            continue;
+        }
+        out[n] = (g, h);
+        n += 1;
+    }
+    n
+}
+
+/// Divide `/a/b/nombre` en `("/a/b", "nombre")` (o `("/", "nombre")` si cuelga de la raíz).
+pub fn dividir_padre_nombre(guest: &[u8]) -> Option<(&[u8], &[u8])> {
+    let g = quitar_barras_fin(guest);
+    if g.len() < 2 || g[0] != b'/' {
+        return None;
+    }
+    let slash = g.iter().rposition(|&b| b == b'/')?;
+    let name = &g[slash + 1..];
+    if name.is_empty() {
+        return None;
+    }
+    let parent = if slash == 0 { b"/".as_slice() } else { &g[..slash] };
+    Some((parent, name))
+}
+
+/// Comprueba si `guest` coincide con un overlay `mount_guest[/...]` (insensible a mayúsculas,
+/// reconociendo también el prefijo de firmlink `/System/Volumes/Data`).
+pub fn sufijo_overlay_invitado<'a>(guest: &'a [u8], mount_guest: &[u8]) -> Option<&'a [u8]> {
+    let g = if guest.len() > 20 && guest[..20].eq_ignore_ascii_case(b"/System/Volumes/Data") && guest[20] == b'/' {
+        &guest[20..]
+    } else {
+        guest
+    };
+    let n = mount_guest.len();
+    if n < 2 || g.len() < n || !g[..n].eq_ignore_ascii_case(mount_guest) {
+        return None;
+    }
+    if g.len() == n || g[n] == b'/' {
+        Some(&g[n..])
+    } else {
+        None
+    }
+}
+
+/// Inverso de `sufijo_overlay_invitado`: si `host` está dentro de `mount_host[/...]`, devuelve el sufijo.
+pub fn sufijo_overlay_anfitrion<'a>(host: &'a [u8], mount_host: &[u8]) -> Option<&'a [u8]> {
+    if mount_host.len() < 2 {
+        return None;
+    }
+    let rest = host.strip_prefix(mount_host)?;
     if rest.is_empty() || rest[0] == b'/' {
         Some(rest)
     } else {
@@ -1352,6 +1429,32 @@ mod tests {
         assert_eq!(
             sufijo_audio_anfitrion(b"/opt/a/TahoeAudio.driver/Contents/MacOS/TahoeAudio", b"/opt/a"),
             Some(b"/Contents/MacOS/TahoeAudio".as_slice())
+        );
+
+        let mut ov = [(b"".as_slice(), b"".as_slice()); MAX_OVERLAYS];
+        let nov = parsear_overlays(
+            b"/usr/local/bin/limac-bridge=/opt/b/limac-bridge:/Library/Audio/Plug-Ins/HAL/X.driver/=/tmp/X.driver/:invalida:=/a",
+            &mut ov,
+        );
+        assert_eq!(nov, 2);
+        assert_eq!(ov[0], (b"/usr/local/bin/limac-bridge".as_slice(), b"/opt/b/limac-bridge".as_slice()));
+        assert_eq!(ov[1], (b"/Library/Audio/Plug-Ins/HAL/X.driver".as_slice(), b"/tmp/X.driver".as_slice()));
+        assert_eq!(
+            dividir_padre_nombre(ov[0].0),
+            Some((b"/usr/local/bin".as_slice(), b"limac-bridge".as_slice()))
+        );
+        assert_eq!(
+            sufijo_overlay_invitado(b"/usr/local/bin/limac-bridge", ov[0].0),
+            Some(b"".as_slice())
+        );
+        assert_eq!(
+            sufijo_overlay_invitado(b"/System/Volumes/Data/Library/Audio/Plug-Ins/HAL/x.driver/Contents/Info.plist", ov[1].0),
+            Some(b"/Contents/Info.plist".as_slice())
+        );
+        assert_eq!(sufijo_overlay_invitado(b"/usr/local/bin/limac-bridge2", ov[0].0), None);
+        assert_eq!(
+            sufijo_overlay_anfitrion(b"/tmp/X.driver/Contents/Info.plist", ov[1].1),
+            Some(b"/Contents/Info.plist".as_slice())
         );
     }
 

@@ -340,6 +340,18 @@ Colab CPU x86_64 con RAM ampliada (~50 GiB), Linux `6.6.159+`, `rustc 1.100.1`, 
 
 El registro literal está en [validacion_shell_100.out](../tools/colab/logs/validacion_shell_100.out).
 
+## Validación del sistema de puentes Linux ↔ macOS y SDK (`TAHOE_OVERLAYS`, `tahoe-bridge`, `nuevo-puente.py`, `limac bridge`) en macOS 26.6.2 (`25G83`)
+
+Colab CPU x86_64 con RAM ampliada, Linux `6.6.159+`, `rustc 1.100.1`, sobre Recovery oficial de macOS 26.6.2 (`25G83`) recién extraída con `tools/auto_setup.py`.
+
+- **Compilación y tests unitarios:** `tahoe-run` (`10 497 784` bytes), `tahoe-run/nucleo` **183/183** pruebas (`0,30 s`), `limac` **8/8** pruebas (`0,06 s`), `limac-bridge` (`21 168` bytes Mach-O x86_64 compilado en `0,32 s` sin Xcode/SDK), `TahoeAudio.driver` (`27 520` bytes en `0,33 s`), más dos proyectos generados en el acto por `tools/nuevo-puente.py`: `eco-demo` (`--tipo cli`, `21 120` bytes Mach-O en `0,44 s`) y `MiBundle.bundle` (`--tipo bundle`, `4 208` bytes Mach-O dylib en `0,28 s`).
+- **Prueba en vivo dentro de macOS 26 (`BRIDGE_LIVE_RC=0`):**
+  - `TAHOE_OVERLAYS` expuso `/usr/local/bin/limac-bridge`, `/usr/local/bin/eco-demo` y `/Library/Bundles/MiBundle.bundle` visibles tanto por ruta directa como en `ls /usr/local/bin` sin modificar la imagen de macOS.
+  - `limac-bridge ping` (`pong`), `limac-bridge info` (kernel `6.6.159+` y plugin `eco-demo`), `limac-bridge clip set/get` (UTF-8 y multilínea `Hola desde macOS 26 ñáéíóú\nsegunda línea`), `limac-bridge open` (URL `https://github.com/ediwiuwj/limac` y ruta `/Volumes/Linux/etc/hostname` traducida a `/etc/hostname`), `limac-bridge notify`, `limac-bridge call eco-demo` y ejecución directa del binario Mach-O generado `eco-demo` — todos `rc=0` con sus 6 eventos registrados en Linux.
+- **Modo `--launchd` y aislamiento (`BRIDGE_LAUNCHD_RC=0`, `SIN_PUENTE_RC=0`, `SHM_RC=0`):** `limac-bridge` operativo bajo `launchd` PID 1, `--sin-puente` desactiva el servidor y el overlay limpiamente, y `shm_fugas.py --verificar-limpio` confirma **0 procesos, 0 archivos activos, 0 huérfanos y 0 sockets `tahoe-bridge-*.sock` residuales**.
+
+El registro literal está en [validacion_puentes.out](../tools/colab/logs/validacion_puentes.out).
+
 ## Pendiente
 
 Determinar por qué el estado de los discos anunciado a `diskutil` varía entre arranques consecutivos y diagnosticar el bloqueo intermitente de llaveros. La comparación A/B no reproduce una regresión exclusiva del commit de JXA, pero tampoco permite dar la batería de Recovery por estable.

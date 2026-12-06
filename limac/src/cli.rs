@@ -87,6 +87,12 @@ pub enum Cmd {
         args: Vec<String>,
     },
 
+    /// Manage Linux <-> macOS bridges (status, build SDK/drivers, scaffold new bridge, run server).
+    Bridge {
+        #[command(subcommand)]
+        action: BridgeCmd,
+    },
+
     /// Build the 100% Rust static emulator (`tahoe-run/build.sh`).
     Build {
         /// Path to sparse XNU source checkout (required if `tahoe-run/sysnames.rs` does not exist).
@@ -114,6 +120,10 @@ pub struct ShellArgs {
     /// Disable `/Volumes/Linux` host passthrough.
     #[arg(long, conflicts_with = "linux_rw")]
     pub sin_linux: bool,
+
+    /// Disable the Linux <-> macOS bridge server (`--sin-puente`).
+    #[arg(long)]
+    pub sin_puente: bool,
 
     /// Enable recovery debug mode (`--depurar`).
     #[arg(long)]
@@ -190,5 +200,43 @@ pub enum ShmCmd {
         /// Duration in seconds (default 30).
         #[arg(default_value_t = 30)]
         seconds: u32,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum BridgeCmd {
+    /// Show built guest bridges (limac-bridge, TahoeAudio, TahoeMetal) and loaded user plugins.
+    Status,
+    /// Build guest Mach-O bridges without Xcode (`tahoe-bridge` and/or `tahoe-audio`).
+    Build {
+        /// Also build `tahoe-audio` CoreAudio HAL driver.
+        #[arg(long)]
+        audio: bool,
+        /// Build all guest bridges (`tahoe-bridge` + `tahoe-audio`).
+        #[arg(long)]
+        all: bool,
+    },
+    /// Scaffold a new Linux <-> macOS bridge (`tools/nuevo-puente.py`).
+    New {
+        /// Short bridge slug (e.g. `mi-puente`).
+        nombre: String,
+        /// Bridge template type: `cli`, `plugin`, `hal`, or `bundle`.
+        #[arg(long, default_value = "cli")]
+        tipo: String,
+        /// Destination directory (defaults to `bridges/<nombre>` or `~/.config/limac/bridges`).
+        #[arg(long, value_name = "DIR")]
+        destino: Option<PathBuf>,
+        /// Virtual guest path inside macOS for `TAHOE_OVERLAYS`.
+        #[arg(long, value_name = "PATH")]
+        ruta_invitado: Option<PathBuf>,
+    },
+    /// Start the Linux bridge server (`tools/tahoe_bridge_srv.py`) in the foreground.
+    Serve {
+        /// Force headless backends (in-memory clipboard, JSONL logging).
+        #[arg(long)]
+        headless: bool,
+        /// Custom user plugins directory.
+        #[arg(long, value_name = "DIR")]
+        plugins_dir: Option<PathBuf>,
     },
 }

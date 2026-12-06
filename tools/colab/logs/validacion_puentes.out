@@ -1,0 +1,138 @@
+=== VALIDACIÓN PUENTES LINUX <-> MACOS (SDK + TAHOE_OVERLAYS + LIMAC-BRIDGE + SCALFFOLDER) ===
+Sun Dec  6 09:19:09 PM UTC 2026
+Linux f7d56c2131c9 6.6.159+ #1 SMP Thu Oct 22 03:07:54 UTC 2026 x86_64 x86_64 x86_64 GNU/Linux
+=== 0. PREPARACIÓN DE ENTORNO (Rust x86_64-apple-darwin + XNU + Recovery macOS 26) ===
+rustc 1.100.1 (20ddd0171 2026-11-25)
+-rwxr-xr-x 1 root root 10497784 Dec  6 21:19 tahoe-run
+TAHOE_ROOT=/content/macos26-rec
+
+=== 1. COMPILAR TAHOE-RUN + TAHOE-BRIDGE + TAHOE-AUDIO + LIMAC ===
+-rwxr-xr-x 1 root root 10497784 Dec  6 21:19 tahoe-run
+test result: ok. 183 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.30s
+warning: invoking `"xcrun" "--sdk" "macosx" "--show-sdk-path"` to find MacOSX.sdk failed: No such file or directory (os error 2)
+  |
+  = note: the SDK is needed by the linker to know where to find symbols in system libraries and for embedding the SDK version in the final object file
+  = help: pass the path of an Xcode installation via the DEVELOPER_DIR environment variable, or an SDK with the SDKROOT environment variable
+
+warning: `tahoe-bridge` (bin "limac-bridge") generated 1 warning
+    Finished `release` profile [optimized] target(s) in 0.00s
+listo: /content/work/tahoe-bridge/salida/limac-bridge
+-rwxr-xr-x 1 root root 21168 Dec  6 21:19 tahoe-bridge/salida/limac-bridge
+tahoe-bridge/salida/limac-bridge: Mach-O 64-bit x86_64 executable, flags:<NOUNDEFS|DYLDLINK|TWOLEVEL|PIE>
+warning: invoking `"xcrun" "--sdk" "macosx" "--show-sdk-path"` to find MacOSX.sdk failed: No such file or directory (os error 2)
+  |
+  = note: the SDK is needed by the linker to know where to find symbols in system libraries and for embedding the SDK version in the final object file
+  = help: pass the path of an Xcode installation via the DEVELOPER_DIR environment variable, or an SDK with the SDKROOT environment variable
+
+warning: `tahoe-audio` (lib) generated 1 warning
+    Finished `release` profile [optimized] target(s) in 0.00s
+listo: /content/work/tahoe-audio/salida
+-rwxr-xr-x 1 root root 27520 Dec  6 21:19 tahoe-audio/salida/TahoeAudio.driver/Contents/MacOS/TahoeAudio
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+=== 2. GENERADOR DE PUENTES (tools/nuevo-puente.py --tipo cli + --tipo bundle) ===
+Puente CLI creado en: /tmp/puente-demo
+Plugin Linux creado en: /tmp/bridge-plugins/eco-demo.py
+1) Compilar:  /tmp/puente-demo/empaquetar.sh
+2) Probar:    TAHOE_OVERLAYS='/usr/local/bin/eco-demo=/tmp/puente-demo/salida/eco-demo' TAHOE_BRIDGE_PLUGINS='/tmp/bridge-plugins' tools/macos-shell.sh --launchd -c '/usr/local/bin/eco-demo "hola"'
+     Locking 1 package to highest compatible version
+   Compiling tahoe-bridge v0.1.0 (/content/work/tahoe-bridge)
+   Compiling eco-demo v0.1.0 (/tmp/puente-demo)
+warning: invoking `"xcrun" "--sdk" "macosx" "--show-sdk-path"` to find MacOSX.sdk failed: No such file or directory (os error 2)
+  |
+  = note: the SDK is needed by the linker to know where to find symbols in system libraries and for embedding the SDK version in the final object file
+  = help: pass the path of an Xcode installation via the DEVELOPER_DIR environment variable, or an SDK with the SDKROOT environment variable
+
+warning: `eco-demo` (bin "eco-demo") generated 1 warning
+    Finished `release` profile [optimized] target(s) in 0.44s
+listo: /tmp/puente-demo/salida/eco-demo
+-rwxr-xr-x 1 root root 21120 Dec  6 21:19 /tmp/puente-demo/salida/eco-demo
+/tmp/puente-demo/salida/eco-demo: Mach-O 64-bit x86_64 executable, flags:<NOUNDEFS|DYLDLINK|TWOLEVEL|PIE>
+Plantilla bundle creada en: /tmp/puente-bundle
+1) Compilar:  /tmp/puente-bundle/empaquetar.sh
+2) Inyectar:  TAHOE_OVERLAYS='/Library/Bundles/MiBundle.bundle=/tmp/puente-bundle/salida/MiBundle.bundle' tools/macos-shell.sh --launchd
+     Locking 1 package to highest compatible version
+   Compiling tahoe-bridge v0.1.0 (/content/work/tahoe-bridge)
+   Compiling mi-bundle v0.1.0 (/tmp/puente-bundle)
+warning: invoking `"xcrun" "--sdk" "macosx" "--show-sdk-path"` to find MacOSX.sdk failed: No such file or directory (os error 2)
+  |
+  = note: the SDK is needed by the linker to know where to find symbols in system libraries and for embedding the SDK version in the final object file
+  = help: pass the path of an Xcode installation via the DEVELOPER_DIR environment variable, or an SDK with the SDKROOT environment variable
+
+warning: `mi-bundle` (lib) generated 1 warning
+warning: unused dependency `tahoe-bridge`
+  --> Cargo.toml:12:1
+   |
+12 | tahoe-bridge = { path = "../../content/work/tahoe-bridge" }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `cargo::unused_dependencies` is set to `warn` by default
+help: consider removing the dependency on `tahoe-bridge`
+warning: `mi-bundle` (manifest) generated 1 warning
+    Finished `release` profile [optimized] target(s) in 0.28s
+listo: /tmp/puente-bundle/salida/MiBundle.bundle
+-rwxr-xr-x 1 root root 4208 Dec  6 21:19 /tmp/puente-bundle/salida/MiBundle.bundle/Contents/MacOS/MiBundle
+/tmp/puente-bundle/salida/MiBundle.bundle/Contents/MacOS/MiBundle: Mach-O 64-bit x86_64 dynamically linked shared library, flags:<NOUNDEFS|DYLDLINK|TWOLEVEL|NO_REEXPORTED_DYLIBS>
+
+=== 3. PRUEBA EN VIVO EN MACOS 26 (TAHOE_OVERLAYS + limac-bridge + eco-demo) ===
+sw_vers: 26.6.2 (25G83)
+--- overlay readdir /usr/local/bin ---
+-rwxr-xr-x  1 root  wheel  21120 Dec  6 21:19 /usr/local/bin/eco-demo
+-rwxr-xr-x  1 root  wheel  21168 Dec  6 21:19 /usr/local/bin/limac-bridge
+eco-demo
+limac-bridge
+--- overlay bundle ---
+-rw-r--r--  1 root  wheel  605 Dec  6 21:19 /Library/Bundles/MiBundle.bundle/Contents/Info.plist
+--- limac-bridge ping ---
+pong
+--- limac-bridge info ---
+{
+  "host_os": "Linux",
+  "kernel": "6.6.159+",
+  "arch": "x86_64",
+  "clipboard": "memory",
+  "open": "headless-log",
+  "notify": "headless-log",
+  "plugins_dir": "/tmp/bridge-plugins",
+  "plugins": [
+    "eco-demo"
+  ]
+}
+--- limac-bridge clip set/get (UTF-8 + multiline) ---
+ok
+clip_got=[Hola desde macOS 26 ñáéíóú
+segunda línea]
+--- limac-bridge open (URL y /Volumes/Linux) ---
+{"ok": true, "kind": "url", "resolved": "https://github.com/ediwiuwj/limac", "backend": "headless-log"}
+{"ok": true, "kind": "path", "resolved": "/etc/hostname", "backend": "headless-log"}
+--- limac-bridge notify ---
+{"ok": true, "backend": "headless-log"}
+--- limac-bridge call plugin usuario ---
+{"plugin": "eco-demo", "ok": true, "host_kernel": "6.6.159+", "echo": {"origen": "limac-bridge", "n": 42}}
+--- binario Mach-O propio generado por nuevo-puente.py (eco-demo) ---
+{"plugin": "eco-demo", "ok": true, "host_kernel": "6.6.159+", "echo": {"msg": "saludo desde Mach-O generado"}}
+BRIDGE_LIVE_RC=0
+--- eventos registrados en Linux (/tmp/bridge-events.jsonl) ---
+{"ts": 1796591951.438, "op": "clip_set", "bytes": 47, "backend": "memory"}
+{"ts": 1796591951.462, "op": "open", "kind": "url", "target": "https://github.com/ediwiuwj/limac", "resolved": "https://github.com/ediwiuwj/limac", "backend": "headless-log"}
+{"ts": 1796591951.473, "op": "open", "kind": "path", "target": "/Volumes/Linux/etc/hostname", "resolved": "/etc/hostname", "backend": "headless-log"}
+{"ts": 1796591951.483, "op": "notify", "title": "LiMac 26", "body": "Puentes verificados en vivo", "backend": "headless-log"}
+{"ts": 1796591951.496, "op": "call", "plugin": "eco-demo", "ok": true}
+{"ts": 1796591951.508, "op": "call", "plugin": "eco-demo", "ok": true}
+
+=== 4. PRUEBA CON --launchd (limac-bridge + --sin-puente) ===
+launchd arrancado (pid 13236 en Linux); esperando 10 s a los servicios...
+pong
+ok
+launchd_clip=[Portapapeles via launchd OK]
+launchd_plugin={"plugin": "eco-demo", "ok": true, "host_kernel": "6.6.159+", "echo": {"modo": "launchd"}}
+BRIDGE_LAUNCHD_RC=0
+--- --sin-puente desactiva el servidor limpiamente ---
+SIN_PUENTE_OK
+
+=== 5. LIMPIEZA FINAL /dev/shm ===
+Procesos tahoe-run: 0  PSS_total=0.0 MB  VmRSS_suma=0.0 MB  sesiones_activas=0
+/dev/shm activos:      0 archivos | real=    0.0 MB | aparente=     0.0 MB
+/dev/shm huérfanos:    0 archivos | real=    0.0 MB | aparente=     0.0 MB
+ls: cannot access '/dev/shm/tahoe-bridge-*.sock': No such file or directory
+RESUMEN_PUENTES: BRIDGE_LIVE_RC=0 BRIDGE_LAUNCHD_RC=0 SIN_PUENTE_RC=0 SHM_RC=0

@@ -13,7 +13,7 @@ use std::process::ExitCode;
 
 use clap::Parser;
 
-use crate::cli::{Cli, CltCmd, Cmd, NetCmd, ShellArgs, ShmCmd};
+use crate::cli::{BridgeCmd, Cli, CltCmd, Cmd, NetCmd, ShellArgs, ShmCmd};
 use crate::env::{expand_tilde, load_saved_config, LimacEnv};
 use crate::i18n::{pick, Lang};
 use crate::runner::{format_doctor_lines, format_status_lines, run_inherited};
@@ -46,6 +46,7 @@ fn main() -> ExitCode {
         Cmd::Shm { action } => run_shm(&env, action),
         Cmd::Battery { args } => run_inherited(&env, "tools/diag/bateria.sh", &args),
         Cmd::Diag { name, args } => run_diag(&env, lang, &name, &args),
+        Cmd::Bridge { action } => run_bridge(&env, lang, action),
         Cmd::Build { xnu_path } => {
             let mut a = Vec::new();
             if let Some(p) = xnu_path {
@@ -65,6 +66,103 @@ fn main() -> ExitCode {
     }
 }
 
+fn run_bridge(env: &LimacEnv, lang: Lang, action: BridgeCmd) -> Result<i32, String> {
+    match action {
+        BridgeCmd::Status => {
+            let cli_bin = env.repo_root.join("tahoe-bridge/salida/limac-bridge");
+            let audio_drv = env.repo_root.join("tahoe-audio/salida/TahoeAudio.driver");
+            let metal_bnd = env.repo_root.join("tahoe-metal/salida/TahoeMetal.bundle");
+            let plugins_dir = std::env::var("TAHOE_BRIDGE_PLUGINS")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|_| expand_tilde("~/.config/limac/bridges"));
+            let mut plugins = Vec::new();
+            if let Ok(rd) = fs::read_dir(&plugins_dir) {
+                for ent in rd.flatten() {
+                    let p = ent.path();
+                    if p.extension().and_then(|e| e.to_str()) == Some("py") {
+                        if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+                            if !stem.starts_with('_') {
+                                plugins.push(stem.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+            plugins.sort();
+            println!(
+                "{}",
+                pick(lang, "LiMac Linux <-> macOS Bridges:", "Puentes Linux <-> macOS de LiMac:")
+            );
+            println!(
+                "  limac-bridge (CLI):    {} ({})",
+                if cli_bin.is_file() { "OK" } else { "NO (limac bridge build)" },
+                cli_bin.display()
+            );
+            println!(
+                "  TahoeAudio.driver:     {} ({})",
+                if audio_drv.is_dir() { "OK" } else { "NO (limac bridge build --audio)" },
+                audio_drv.display()
+            );
+            println!(
+                "  TahoeMetal.bundle:     {} ({})",
+                if metal_bnd.is_dir() { "OK" } else { "NO (tahoe-metal/empaquetar.sh)" },
+                metal_bnd.display()
+            );
+            println!(
+                "  Plugins ({}): {}",
+                plugins_dir.display(),
+                if plugins.is_empty() {
+                    pick(lang, "(none)", "(ninguno)").to_string()
+                } else {
+                    plugins.join(", ")
+                }
+            );
+            Ok(0)
+        }
+        BridgeCmd::Build { audio, all } => {
+            let rc1 = run_inherited(env, "tahoe-bridge/empaquetar.sh", &[])?;
+            if rc1 != 0 {
+                return Ok(rc1);
+            }
+            if audio || all {
+                return run_inherited(env, "tahoe-audio/empaquetar.sh", &[]);
+            }
+            Ok(0)
+        }
+        BridgeCmd::New {
+            nombre,
+            tipo,
+            destino,
+            ruta_invitado,
+        } => {
+            let mut args = vec![nombre, "--tipo".into(), tipo];
+            if let Some(d) = destino {
+                args.push("--destino".into());
+                args.push(d.display().to_string());
+            }
+            if let Some(r) = ruta_invitado {
+                args.push("--ruta-invitado".into());
+                args.push(r.display().to_string());
+            }
+            run_inherited(env, "tools/nuevo-puente.py", &args)
+        }
+        BridgeCmd::Serve {
+            headless,
+            plugins_dir,
+        } => {
+            let mut args = vec!["--root".into(), env.macos_root.display().to_string()];
+            if headless {
+                args.push("--headless".into());
+            }
+            if let Some(d) = plugins_dir {
+                args.push("--plugins-dir".into());
+                args.push(d.display().to_string());
+            }
+            run_inherited(env, "tools/tahoe_bridge_srv.py", &args)
+        }
+    }
+}
+
 fn run_shell(env: &LimacEnv, a: &ShellArgs) -> Result<i32, String> {
     let mut args = Vec::new();
     if a.launchd || a.pantalla {
@@ -75,6 +173,9 @@ fn run_shell(env: &LimacEnv, a: &ShellArgs) -> Result<i32, String> {
     }
     if a.sin_linux {
         args.push("--sin-linux".into());
+    }
+    if a.sin_puente {
+        args.push("--sin-puente".into());
     }
     if a.depurar {
         args.push("--depurar".into());

@@ -29,14 +29,15 @@
 case "${1:-}" in
 		-h|--help)
 			printf '%s\n' \
-				'Uso: tools/macos-shell.sh [--launchd] [--depurar] [--pantalla] [--linux-rw|--sin-linux] [argumentos de Bash]' \
-				'  --launchd    Arranca o reutiliza los servicios de macOS.' \
-				'  --depurar    Evita el reinicio automático de Recovery ante ciertos fallos.' \
-				'  --pantalla   Abre el visor; implica --launchd.' \
-				'  --linux-rw   Expone la raíz de Linux en /Volumes/Linux en lectura/escritura (por omisión: solo lectura).' \
-				'  --sin-linux  Desactiva /Volumes/Linux y el disco puente disk2.' \
-				'  -h, --help   Muestra esta ayuda.' \
-				'Variables: TAHOE_ROOT (Recovery o macOS completo), TAHOE_RUN (emulador), TAHOE_LINUX_ROOT (ro|rw|off), TAHOE_VOLFILE.' \
+				'Uso: tools/macos-shell.sh [--launchd] [--depurar] [--pantalla] [--linux-rw|--sin-linux] [--sin-puente] [argumentos de Bash]' \
+				'  --launchd     Arranca o reutiliza los servicios de macOS.' \
+				'  --depurar     Evita el reinicio automático de Recovery ante ciertos fallos.' \
+				'  --pantalla    Abre el visor; implica --launchd.' \
+				'  --linux-rw    Expone la raíz de Linux en /Volumes/Linux en lectura/escritura (por omisión: solo lectura).' \
+				'  --sin-linux   Desactiva /Volumes/Linux y el disco puente disk2.' \
+				'  --sin-puente  Desactiva el servidor de puentes Linux <-> macOS (limac-bridge).' \
+				'  -h, --help    Muestra esta ayuda.' \
+				'Variables: TAHOE_ROOT, TAHOE_RUN, TAHOE_LINUX_ROOT (ro|rw|off), TAHOE_AUDIO, TAHOE_BRIDGE (1|0), TAHOE_OVERLAYS.' \
 				"Ejemplo: tools/macos-shell.sh -c 'sw_vers; ls /Volumes/Linux'"
 			exit 0 ;;
 esac
@@ -60,12 +61,13 @@ LOG="${TAHOE_LOGFILE:-/tmp/tahoe-shell-$USER.log}"
 if [ -f "$LOG" ] && [ "$(stat -c %s "$LOG" 2>/dev/null || echo 0)" -gt $(( ${TAHOE_LOG_MAX_MB:-300} * 1024 * 1024 )) ]; then : > "$LOG"; fi
 
 WITH_LAUNCHD= DEBUG_ENV=() LINUX_ROOT_MODE="${TAHOE_LINUX_ROOT:-}"
-while [ "${1:-}" = --launchd ] || [ "${1:-}" = --depurar ] || [ "${1:-}" = --pantalla ] || [ "${1:-}" = --linux-rw ] || [ "${1:-}" = --sin-linux ]; do
+while [ "${1:-}" = --launchd ] || [ "${1:-}" = --depurar ] || [ "${1:-}" = --pantalla ] || [ "${1:-}" = --linux-rw ] || [ "${1:-}" = --sin-linux ] || [ "${1:-}" = --sin-puente ]; do
 	[ "$1" = --launchd ] && WITH_LAUNCHD=1
 	[ "$1" = --pantalla ] && WITH_LAUNCHD=1 WITH_VIEW=1
 	[ "$1" = --depurar ] && DEBUG_ENV=(TAHOE_DEBUG_NOREBOOT=1)
 	[ "$1" = --linux-rw ] && LINUX_ROOT_MODE=rw
 	[ "$1" = --sin-linux ] && LINUX_ROOT_MODE=off
+	[ "$1" = --sin-puente ] && TAHOE_BRIDGE=0
 	shift
 done
 [ $# -eq 0 ] && set -- -l
@@ -105,10 +107,45 @@ if [ -n "${TAHOE_AUDIO:-}" ] && [ "${TAHOE_AUDIO}" != 0 ]; then
 	OSK_ENV+=(TAHOE_AUDIO_SOCK="$TAHOE_AUDIO_SOCK")
 	[ -n "${TAHOE_AUDIO_LOG:-}" ] && OSK_ENV+=(TAHOE_AUDIO_LOG="$TAHOE_AUDIO_LOG")
 fi
-MACOS_ENV=(PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/var/root USER=root LOGNAME=root SHELL=/bin/bash
+# Puente generico Linux <-> macOS (tahoe-bridge / limac-bridge + TAHOE_OVERLAYS):
+# inyecta /usr/local/bin/limac-bridge sin tocar la imagen de macOS y levanta tools/tahoe_bridge_srv.py.
+BRIDGE_SRV=
+OVERLAYS_VAL="${TAHOE_OVERLAYS:-}"
+if [ "${TAHOE_BRIDGE:-1}" != 0 ]; then
+	BRIDGE_BIN="$TOOLS/../tahoe-bridge/salida/limac-bridge"
+	if [ -x "$BRIDGE_BIN" ]; then
+		BRIDGE_BIN_ABS="$(readlink -f "$BRIDGE_BIN")"
+		case ":$OVERLAYS_VAL:" in
+			*":/usr/local/bin/limac-bridge="*) ;;
+			*) OVERLAYS_VAL="${OVERLAYS_VAL:+$OVERLAYS_VAL:}/usr/local/bin/limac-bridge=$BRIDGE_BIN_ABS" ;;
+		esac
+	fi
+	TAHOE_BRIDGE_SOCK="${TAHOE_BRIDGE_SOCK:-/dev/shm/tahoe-bridge-$(id -u).sock}"
+	OSK_ENV+=(TAHOE_BRIDGE_SOCK="$TAHOE_BRIDGE_SOCK")
+	[ -n "${TAHOE_BRIDGE_LOG:-}" ] && OSK_ENV+=(TAHOE_BRIDGE_LOG="$TAHOE_BRIDGE_LOG")
+fi
+[ -n "$OVERLAYS_VAL" ] && OSK_ENV+=(TAHOE_OVERLAYS="$OVERLAYS_VAL")
+MACOS_ENV=(PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin HOME=/var/root USER=root LOGNAME=root SHELL=/bin/bash
 	TERM="${TERM:-xterm-256color}" LANG="${LANG:-es_ES.UTF-8}"
 	TAHOE_ROOT="$ROOT" TAHOE_CACHE_DIR="$CACHE" TAHOE_LOGFILE="$LOG" "${DEBUG_ENV[@]}" "${OSK_ENV[@]}")
 SHELL_ARGS=("$DYLD_CACHE" "$ROOT/usr/lib/dyld" "$ROOT/bin/bash" "$@")
+
+start_bridge_server() {
+	[ "${TAHOE_BRIDGE:-1}" != 0 ] || return
+	[ -S "${TAHOE_BRIDGE_SOCK:-}" ] && return
+	[ -f "$TOOLS/tahoe_bridge_srv.py" ] || return
+	local extra=(--root "$ROOT")
+	[ -n "${TAHOE_BRIDGE_PLUGINS:-}" ] && extra+=(--plugins-dir "$TAHOE_BRIDGE_PLUGINS")
+	[ -n "${TAHOE_BRIDGE_EVENTS:-}" ] && extra+=(--log-events "$TAHOE_BRIDGE_EVENTS")
+	[ -n "${TAHOE_BRIDGE_HEADLESS:-}" ] && extra+=(--headless)
+	python3 "$TOOLS/tahoe_bridge_srv.py" "$TAHOE_BRIDGE_SOCK" "${extra[@]}" < /dev/null >> "$LOG.bridge" 2>&1 & BRIDGE_SRV=$!
+	for _ in $(seq 40); do [ -S "$TAHOE_BRIDGE_SOCK" ] && break; sleep 0.05; done
+}
+
+stop_bridge_server() {
+	[ -n "$BRIDGE_SRV" ] && kill "$BRIDGE_SRV" 2>/dev/null && wait "$BRIDGE_SRV" 2>/dev/null && rm -f "$TAHOE_BRIDGE_SOCK"
+	BRIDGE_SRV=
+}
 
 if [ -z "$WITH_LAUNCHD" ]; then
 	# La imagen recién extraída puede tener enlaces a un volumen Data vacío.
@@ -118,6 +155,14 @@ if [ -z "$WITH_LAUNCHD" ]; then
 	fi
 	if [ "${TAHOE_NET_SYNC:-1}" != 0 ] && [ -f "$TOOLS/sync_red_macos.py" ]; then
 		python3 "$TOOLS/sync_red_macos.py" --solo-resolv "$ROOT" 2>/dev/null || true
+	fi
+	start_bridge_server
+	if [ -n "$BRIDGE_SRV" ]; then
+		trap stop_bridge_server EXIT
+		env -i "${MACOS_ENV[@]}" "$RUN" "${SHELL_ARGS[@]}"
+		RC=$?
+		stop_bridge_server
+		exit "$RC"
 	fi
 	exec env -i "${MACOS_ENV[@]}" "$RUN" "${SHELL_ARGS[@]}"
 fi
@@ -142,6 +187,7 @@ stop_launchd() {
 	[ -n "$VIEW" ] && kill "$VIEW" 2>/dev/null
 	[ -n "$GPU_SRV" ] && kill "$GPU_SRV" 2>/dev/null && rm -f "$TAHOE_GPU_SOCK"
 	[ -n "$AUDIO_SRV" ] && kill "$AUDIO_SRV" 2>/dev/null && wait "$AUDIO_SRV" 2>/dev/null && rm -f "$TAHOE_AUDIO_SOCK"
+	stop_bridge_server
 	if [ -n "$REGION" ]; then                         # región de puertos, shm de servicios, memory_entry y vídeo de este arranque
 		local id=${REGION#/dev/shm/tahoe-ports-}
 		rm -f "$REGION" \
@@ -190,6 +236,7 @@ if [ -z "$L" ]; then
 	fi
 	start_gpu_server
 	start_audio_server
+	start_bridge_server
 	rm -f /dev/shm/tahoe-guard-stop
 	"$TOOLS/mem_guard.sh" & GUARD=$!
 	setsid env -i "${MACOS_ENV[@]}" TAHOE_FD2LOG=1 \

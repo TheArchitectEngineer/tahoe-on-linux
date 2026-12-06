@@ -276,11 +276,37 @@ pub fn all_actions() -> Vec<Action> {
             mode: ExecMode::Capture,
             uses_root_arg: false,
         },
+        Action {
+            id: "bridge-build",
+            category: Category::Setup,
+            title: Bi::new("Build Linux <-> macOS Bridge CLI (tahoe-bridge)", "Compilar CLI puente Linux <-> macOS (tahoe-bridge)"),
+            desc: Bi::new(
+                "Compile Mach-O limac-bridge without Xcode (clipboard, xdg-open, notify-send, user plugins).",
+                "Compila el binario Mach-O limac-bridge sin Xcode (portapapeles, xdg-open, notify-send, plugins).",
+            ),
+            program: "tahoe-bridge/empaquetar.sh",
+            args: &[],
+            mode: ExecMode::Capture,
+            uses_root_arg: false,
+        },
+        Action {
+            id: "audio-build",
+            category: Category::Setup,
+            title: Bi::new("Build CoreAudio HAL Driver (tahoe-audio)", "Compilar driver CoreAudio HAL (tahoe-audio)"),
+            desc: Bi::new(
+                "Compile Mach-O TahoeAudio.driver without Xcode (CoreAudio -> PipeWire/PulseAudio/ALSA).",
+                "Compila TahoeAudio.driver sin Xcode (CoreAudio -> PipeWire/PulseAudio/ALSA).",
+            ),
+            program: "tahoe-audio/empaquetar.sh",
+            args: &[],
+            mode: ExecMode::Capture,
+            uses_root_arg: false,
+        },
         // --- Validate ---
         Action {
             id: "nucleo-test",
             category: Category::Validate,
-            title: Bi::new("Rust Core Unit Tests (178 tests)", "Pruebas unitarias del núcleo Rust (178)"),
+            title: Bi::new("Rust Core Unit Tests (183 tests)", "Pruebas unitarias del núcleo Rust (183)"),
             desc: Bi::new(
                 "Run standalone `cargo test --lib` on tahoe-run/nucleo (no macOS image needed).",
                 "Ejecuta `cargo test --lib` en tahoe-run/nucleo (sin necesitar imagen de macOS).",

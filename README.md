@@ -70,7 +70,7 @@ WindowServer Anonymous: 35.2 MB -> 35.3 MB (0.0 MB más)
 
 - **LazyVim / Neovim modal ergonomics + full mouse support:** borderless centered ASCII Dashboard, multi-buffer `bufferline.nvim` tabs with close (`×`), collapsible tree-structured Neo-tree (`e`), floating Telescope fuzzy finder (`/` or `f`), `<Space>` Which-Key leader menu, Noice-style centered `:cmdline` (`:`), live EN/ES toggle (`L` / `:lang en|es`), hover + click + wheel navigation, and clean PTY handoff for interactive macOS shells.
 - **Interactive Setup Wizard (Automatic 1-click or Manual):** `limac setup` / `:setup` (backed by [`tools/auto_setup.py`](tools/auto_setup.py)) offers a 1-click automatic mode (fetches `macrecovery.py`, downloads Apple macOS 26 Recovery, compiles `tahoe-run` & `hfstar`, auto-detects HFS+ GPT/APM partitions, extracts Data, and persists `~/.config/limac/config`) or manual step-by-step path prompts.
-- **Scriptable CLI subcommands (every command supports `-h` / `--help`):** `limac` (TUI), `limac setup [--auto]`, `limac status`, `limac doctor`, `limac shell`, `limac clt`, `limac net`, `limac shm`, `limac battery`, `limac diag`, `limac build`, `limac tools`.
+- **Scriptable CLI subcommands (every command supports `-h` / `--help`):** `limac` (TUI), `limac setup [--auto]`, `limac status`, `limac doctor`, `limac shell`, `limac clt`, `limac net`, `limac shm`, `limac bridge`, `limac battery`, `limac diag`, `limac build`, `limac tools`.
 
 ---
 
@@ -83,6 +83,7 @@ WindowServer Anonymous: 35.2 MB -> 35.3 MB (0.0 MB más)
 | **Unified CLI/TUI (`limac`)** | Single 1.5 MB Rust binary (`ratatui` + `crossterm` + `clap`) with Neovim modal ergonomics, live EN/ES switching, host `doctor`, and full wrapping of `tools/`. | [`limac-cli.yml`](.github/workflows/limac-cli.yml) |
 | **`launchd` PID 1 & Full Shell** | Boots Apple's `launchd` PID 1 (**408 services registered, 120 active**) with native **`pbcopy`/`pbpaste`** (`com.apple.pboard` auto-bootstrapped), real `top` & `iostat`, and POSIX nested traps verified in `/bin/zsh` & `/bin/dash` (`25/26` shell suite). `shell_survey.sh` (82 commands × 2 passes): **79/80 available OK** with CLT (`78/80` without CLT), `0 COLGADA`, `0 SEÑAL`. | [`validacion_shell_100.out`](tools/colab/logs/validacion_shell_100.out) |
 | **Real Audio (CoreAudio → Linux)** | **100% Rust `no_std`** CoreAudio HAL `AudioServerPlugIn` (`tahoe-audio` / `TahoeAudio.driver`, built without Xcode/SDK) exposes **Tahoe Linux Audio** (`48 kHz` stereo `Float32`, default output) and streams real PCM to **PipeWire (`pw-cat`) / PulseAudio (`pacat`) / ALSA (`aplay`) / WAV** via `tools/tahoe_audio_srv.py`. Verified end-to-end with `afplay Glass.aiff` + `Ping.aiff` (`221,760` frames, `peak=0.2965`, `rms=0.0190`). | [`tahoe-audio/LEEME.md`](tahoe-audio/LEEME.md) |
+| **Linux ↔ macOS Bridges & SDK** | Generic zero-touch **`TAHOE_OVERLAYS`** in `tahoe-run` + **`tahoe-bridge`** (`no_std` Rust Mach-O SDK + `/usr/local/bin/limac-bridge` CLI, compiled in 0.3 s without Xcode) + **`tools/tahoe_bridge_srv.py`** (**clipboard** Wayland/X11 ↔ macOS, **`open` → `xdg-open`** with `/Volumes/Linux` translation, **`notify-send`**, and drop-in user Python plugins in `~/.config/limac/bridges/`) + **`tools/nuevo-puente.py`** / **`limac bridge new`** scaffolder (`cli`, `plugin`, `hal`, `bundle`). | [`validacion_puentes.out`](tools/colab/logs/validacion_puentes.out) |
 | **Automatic Boot Networking & DNS** | `configd` (`IPConfiguration` + `IPMonitor`) + virtual `/dev/bpf*` real ARP replies + XNU `SIOC*` + `PF_ROUTE` + NECP: clean boot reaches `IsPublished: TRUE`, `RouterARPVerified: TRUE`, `scutil --dns` `Reachable`, `dig`/`dscacheutil` resolve IPv4, **`curl -fsSLI https://example.com` → `HTTP/2 200`**. | [`validacion_red_auto.out`](tools/colab/logs/validacion_red_auto.out) |
 | **Introspection & Scripting** | `lsof` (files, PTYs, IPv4/IPv6 sockets, global `launchd` listing), `vmmap -summary` (self + inter-process on `bash` & `launchd` PID 1), `powermetrics -n 1 -i 100`, `JavaScriptCore` (`jsc` JIT + Wasm), `osascript` (AppleScript & JXA + Foundation), `ruby 2.6.10`, `sqlite3`, `zsh`. | [`validacion_vmmap.out`](tools/colab/logs/validacion_vmmap.out) |
 | **IOKit Linux Bridge, Disks & Keychains** | `TahoeLinuxHostBridge` (live Linux kernel/CPU/RAM/distro), `AppleSmartBattery`, `disk2`/`disk2s1` mounted at `/Volumes/Linux` (`ro` default, `--linux-rw`, `--sin-linux`). `diskutil_completo.sh` **11/11** (`APFS Capacity Consumed` real sizes), `iokit_linux.sh` **9/9**, `System.keychain` unlock OK, `0` `/dev/shm` leaks. | [`validacion_clt.out`](tools/colab/logs/validacion_clt.out) |
@@ -134,6 +135,8 @@ export LIMAC_ROOT=/path/to/macos26
 ./limac/target/release/limac shell --launchd -c 'launchctl list | head && curl -fsSLI https://example.com'
 ./limac/target/release/limac clt install
 ./limac/target/release/limac clt test --barrido
+./limac/target/release/limac bridge build --all
+./limac/target/release/limac bridge new my-bridge --tipo cli
 ./limac/target/release/limac battery
 ```
 
@@ -148,7 +151,8 @@ export LIMAC_ROOT=/path/to/macos26
 | [`tahoe-gpu/`](tahoe-gpu/) | Rust Vulkan GPU server and Apple Metal AIR → SPIR-V shader translator. |
 | [`tahoe-metal/`](tahoe-metal/) | Guest Metal 2 driver bundle (`TahoeMetal.bundle`) bridging macOS Metal calls to `tahoe-gpu`. |
 | [`tahoe-audio/`](tahoe-audio/) | 100% Rust `no_std` CoreAudio HAL `AudioServerPlugIn` (`TahoeAudio.driver`) streaming macOS `coreaudiod` PCM audio to Linux PipeWire/PulseAudio/ALSA (`tools/tahoe_audio_srv.py`). |
-| [`tools/`](tools/) | 63 underlying CLI utilities (all support `-h` / `--help`) wrapped by `limac`. |
+| [`tahoe-bridge/`](tahoe-bridge/) | 100% Rust `no_std` Mach-O guest SDK & `/usr/local/bin/limac-bridge` CLI (clipboard, `xdg-open`, `notify-send`, custom Linux plugins via `tools/tahoe_bridge_srv.py` & `tools/nuevo-puente.py`). |
+| [`tools/`](tools/) | 66 underlying CLI utilities (all support `-h` / `--help`) wrapped by `limac`, including bridge server, audio server, and bridge scaffolder. |
 | [`docs/`](docs/) | Detailed engineering documentation, full historical guide ([`docs/guia-completa.md`](docs/guia-completa.md)), validation reports, and raw Colab logs (`tools/colab/logs/`). |
 
 > **Documentation language note:** Inline code comments and detailed engineering notes under [`docs/`](docs/) are written in Spanish. See [`README.es.md`](README.es.md) (Spanish mirror), [`docs/guia-completa.md`](docs/guia-completa.md), the [tool reference (`docs/herramientas.md`)](docs/herramientas.md), and the [validation reports (`docs/inventario-recovery-colab.md`)](docs/inventario-recovery-colab.md).

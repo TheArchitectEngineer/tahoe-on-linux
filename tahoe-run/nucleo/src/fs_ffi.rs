@@ -8,7 +8,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use core::ffi::{CStr, c_char, c_int, c_long, c_uint, c_ulong, c_void};
-use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU16, AtomicU32, Ordering};
 use core::{mem, ptr, slice};
 
 use super::archivos::{
@@ -20,15 +20,16 @@ use super::fs::{
     A_CMN_FULLPATH, A_CMN_PARENTID, A_CMN_PAROBJID, AMFI_SYSCALL_CHECK_DYLD_POLICY_SELF,
     AUDIO_GUEST, AttrObjetoMeta, AttrVolumenMeta, EMU_DISK_MAJOR, EMU_DISKS, FID_N, FirmlinkTabla,
     KNOWN_BULK_COMMON, KNOWN_BULK_FILE, KNOWN_VOL_ATTRS, KNOWN_VOL_COMMON, LINUX_DISK_MINOR,
-    LINUX_MOUNT_GUEST, LinuxRootMode, METAL_GUEST, MNT_DONTBROWSE, MNT_DOVOLFS, MNT_JOURNALED,
-    MNT_LOCAL, MNT_MULTILABEL, MNT_NODEV, MNT_NOSUID, MNT_RDONLY, MNT_ROOTFS, MNT_UPDATE,
-    ROOT_VOLUME_MINOR, accessx_a_modo, amfi_dyld_policy_flags, codificar_dirent_darwin,
-    darwin_dev_calc, decodificar_fstore, emu_disk_node, es_host_passthrough, fid_hash, filtrar_listxattr,
-    flock_tipo_a_darwin, flock_tipo_a_linux, indice_sysvol_en_host, linux_major, linux_makedev,
-    linux_minor, lseek_whence_a_linux, mmap_flags_a_linux, mwl_resolver_entrada, pack_entry,
-    pack_volumen, parsear_dev_ttys, parsear_linea_mountinfo_tmpfs, parsear_linux_root_mode,
+    LINUX_MOUNT_GUEST, LinuxRootMode, MAX_OVERLAYS, METAL_GUEST, MNT_DONTBROWSE, MNT_DOVOLFS,
+    MNT_JOURNALED, MNT_LOCAL, MNT_MULTILABEL, MNT_NODEV, MNT_NOSUID, MNT_RDONLY, MNT_ROOTFS,
+    MNT_UPDATE, ROOT_VOLUME_MINOR, accessx_a_modo, amfi_dyld_policy_flags, codificar_dirent_darwin,
+    darwin_dev_calc, decodificar_fstore, dividir_padre_nombre, emu_disk_node, es_host_passthrough,
+    fid_hash, filtrar_listxattr, flock_tipo_a_darwin, flock_tipo_a_linux, indice_sysvol_en_host,
+    linux_major, linux_makedev, linux_minor, lseek_whence_a_linux, mmap_flags_a_linux,
+    mwl_resolver_entrada, pack_entry, pack_volumen, parsear_dev_ttys,
+    parsear_linea_mountinfo_tmpfs, parsear_linux_root_mode, parsear_overlays,
     sufijo_audio_anfitrion, sufijo_audio_invitado, sufijo_linux_invitado, sufijo_metal_anfitrion,
-    sufijo_metal_invitado,
+    sufijo_metal_invitado, sufijo_overlay_anfitrion, sufijo_overlay_invitado,
 };
 use super::fs2::tahoe_resolve_skip as resolve_skip;
 use super::iokit_linux::{parsear_volsize_texto, repartir_espacio_apfs};
@@ -118,6 +119,7 @@ const S_IFLNK: u32 = 0o12_0000;
 const DT_CHR: u8 = 2;
 const DT_DIR: u8 = 4;
 const DT_BLK: u8 = 6;
+const DT_REG: u8 = 8;
 const DT_LNK: u8 = 10;
 
 const XATTR_VAL_MAX: usize = 65536;
@@ -867,8 +869,12 @@ fn dfd_es_audio_hal(dfd: c_int) -> bool {
     ok && ds.st_dev == ad && ds.st_ino == ai
 }
 
-/// Resuelve rutas relativas `TahoeAudio.driver[/...]` cuando `dfd` o `cwd` es `/Library/Audio/Plug-Ins/HAL`.
+/// Resuelve rutas relativas `TahoeAudio.driver[/...]` cuando `dfd` o `cwd` es `/Library/Audio/Plug-Ins/HAL`,
+/// o cualquier entrada definida en `TAHOE_OVERLAYS` cuyo padre coincida con `dfd`/`cwd`.
 fn resolver_rel_audio(dfd: c_int, rel: &[u8], out: &mut [u8]) -> Option<usize> {
+    if let Some(n) = resolver_rel_overlay(dfd, rel, out) {
+        return Some(n);
+    }
     const NM: &[u8] = b"TahoeAudio.driver";
     if rel.len() < NM.len() || !rel[..NM.len()].eq_ignore_ascii_case(NM) {
         return None;
@@ -884,6 +890,241 @@ fn resolver_rel_audio(dfd: c_int, rel: &[u8], out: &mut [u8]) -> Option<usize> {
     let db = unsafe { CStr::from_ptr(dir) }.to_bytes();
     let suf = &rel[NM.len()..];
     Some(escribir_cstr(out, &[db, b"/TahoeAudio.driver", suf]))
+}
+
+#[derive(Clone, Copy)]
+struct OverlaySlot {
+    guest: [u8; 256],
+    guest_len: usize,
+    host: [u8; 512],
+    host_len: usize,
+    name_off: usize,
+    parent_dev: u64,
+    parent_ino: u64,
+    host_dev: u64,
+}
+
+impl OverlaySlot {
+    const fn vacio() -> Self {
+        Self {
+            guest: [0; 256],
+            guest_len: 0,
+            host: [0; 512],
+            host_len: 0,
+            name_off: 0,
+            parent_dev: u64::MAX,
+            parent_ino: 0,
+            host_dev: u64::MAX,
+        }
+    }
+
+    fn guest_bytes(&self) -> &[u8] {
+        &self.guest[..self.guest_len]
+    }
+
+    fn host_bytes(&self) -> &[u8] {
+        &self.host[..self.host_len]
+    }
+
+    fn name_bytes(&self) -> &[u8] {
+        &self.guest[self.name_off..self.guest_len]
+    }
+}
+
+struct CacheOverlays {
+    known: bool,
+    count: usize,
+    slots: [OverlaySlot; MAX_OVERLAYS],
+}
+
+static OVERLAYS: Cerrojo<CacheOverlays> = Cerrojo::nuevo(CacheOverlays {
+    known: false,
+    count: 0,
+    slots: [const { OverlaySlot::vacio() }; MAX_OVERLAYS],
+});
+
+static OVERLAYS_ACTIVOS: AtomicU32 = AtomicU32::new(u32::MAX);
+
+fn asegurar_overlays(st: &mut CacheOverlays) {
+    if st.known {
+        return;
+    }
+    st.known = true;
+    // SAFETY: literal C estático NUL-terminado.
+    let p = unsafe { getenv(c"TAHOE_OVERLAYS".as_ptr()) };
+    if p.is_null() {
+        OVERLAYS_ACTIVOS.store(0, Ordering::Release);
+        return;
+    }
+    // SAFETY: cadena C válida devuelta por `getenv`.
+    let spec = unsafe { CStr::from_ptr(p) }.to_bytes();
+    if spec.is_empty() {
+        OVERLAYS_ACTIVOS.store(0, Ordering::Release);
+        return;
+    }
+    let mut parsed = [(b"".as_slice(), b"".as_slice()); MAX_OVERLAYS];
+    let n = parsear_overlays(spec, &mut parsed);
+    let rb = root_bytes();
+    let mut out_n = 0usize;
+    for &(g, h) in &parsed[..n] {
+        if g.len() >= 256 || h.len() >= 512 {
+            continue;
+        }
+        let Some((parent, name)) = dividir_padre_nombre(g) else {
+            continue;
+        };
+        let mut slot = OverlaySlot::vacio();
+        slot.guest[..g.len()].copy_from_slice(g);
+        slot.guest_len = g.len();
+        slot.host[..h.len()].copy_from_slice(h);
+        slot.host_len = h.len();
+        slot.name_off = g.len() - name.len();
+        let mut hs = linux_stat_zero();
+        if sys_stat(slot.host.as_ptr().cast(), &mut hs) == 0 {
+            slot.host_dev = hs.st_dev;
+        }
+        if !rb.is_empty() {
+            for pref in [b"".as_slice(), b"/System/Volumes/Data".as_slice()] {
+                let mut pp = [0u8; 4200];
+                escribir_cstr(&mut pp, &[rb, pref, parent]);
+                let mut ps = linux_stat_zero();
+                if sys_stat(pp.as_ptr().cast(), &mut ps) == 0 {
+                    slot.parent_dev = ps.st_dev;
+                    slot.parent_ino = ps.st_ino;
+                    break;
+                }
+            }
+        }
+        st.slots[out_n] = slot;
+        out_n += 1;
+    }
+    st.count = out_n;
+    OVERLAYS_ACTIVOS.store(out_n as u32, Ordering::Release);
+}
+
+fn overlays_hay() -> bool {
+    let v = OVERLAYS_ACTIVOS.load(Ordering::Acquire);
+    if v != u32::MAX {
+        return v > 0;
+    }
+    let mut st = OVERLAYS.bloquear();
+    asegurar_overlays(&mut st);
+    st.count > 0
+}
+
+fn overlay_guest_a_host(gb: &[u8], out: &mut [u8]) -> Option<usize> {
+    if !overlays_hay() {
+        return None;
+    }
+    let mut st = OVERLAYS.bloquear();
+    asegurar_overlays(&mut st);
+    for i in 0..st.count {
+        let sl = &st.slots[i];
+        if let Some(suf) = sufijo_overlay_invitado(gb, sl.guest_bytes()) {
+            return Some(escribir_cstr(out, &[sl.host_bytes(), suf]));
+        }
+    }
+    None
+}
+
+fn overlay_host_a_guest(hb: &[u8], out: &mut [u8]) -> Option<usize> {
+    if !overlays_hay() {
+        return None;
+    }
+    let mut st = OVERLAYS.bloquear();
+    asegurar_overlays(&mut st);
+    for i in 0..st.count {
+        let sl = &st.slots[i];
+        if let Some(suf) = sufijo_overlay_anfitrion(hb, sl.host_bytes()) {
+            if sl.guest_len + suf.len() < out.len() {
+                return Some(escribir_cstr(out, &[sl.guest_bytes(), suf]));
+            }
+        }
+    }
+    None
+}
+
+fn overlay_es_dev(d: u64) -> bool {
+    if !overlays_hay() {
+        return false;
+    }
+    let mut st = OVERLAYS.bloquear();
+    asegurar_overlays(&mut st);
+    for i in 0..st.count {
+        if st.slots[i].host_dev == d {
+            return true;
+        }
+    }
+    false
+}
+
+fn resolver_rel_overlay(dfd: c_int, rel: &[u8], out: &mut [u8]) -> Option<usize> {
+    if !overlays_hay() || rel.is_empty() || rel[0] == b'/' {
+        return None;
+    }
+    let mut ds = linux_stat_zero();
+    let ok = if dfd == AT_FDCWD {
+        sys_stat(c".".as_ptr(), &mut ds) == 0
+    } else if dfd >= 0 {
+        sys_fstat(dfd, &mut ds) == 0
+    } else {
+        false
+    };
+    if !ok {
+        return None;
+    }
+    let mut st = OVERLAYS.bloquear();
+    asegurar_overlays(&mut st);
+    for i in 0..st.count {
+        let sl = &st.slots[i];
+        if sl.parent_ino == 0 || sl.parent_dev != ds.st_dev || sl.parent_ino != ds.st_ino {
+            continue;
+        }
+        let nm = sl.name_bytes();
+        if rel.len() >= nm.len()
+            && rel[..nm.len()].eq_ignore_ascii_case(nm)
+            && (rel.len() == nm.len() || rel[nm.len()] == b'/')
+        {
+            return Some(escribir_cstr(out, &[sl.host_bytes(), &rel[nm.len()..]]));
+        }
+    }
+    None
+}
+
+fn overlay_parent_mask(dev: u64, ino: u64) -> u16 {
+    if !overlays_hay() || ino == 0 {
+        return 0;
+    }
+    let mut st = OVERLAYS.bloquear();
+    asegurar_overlays(&mut st);
+    let mut mask = 0u16;
+    for i in 0..st.count {
+        let sl = &st.slots[i];
+        if sl.parent_ino == ino && sl.parent_dev == dev {
+            mask |= 1u16 << i;
+        }
+    }
+    mask
+}
+
+fn overlay_slot_copia(idx: usize) -> Option<OverlaySlot> {
+    let mut st = OVERLAYS.bloquear();
+    asegurar_overlays(&mut st);
+    if idx < st.count {
+        Some(st.slots[idx])
+    } else {
+        None
+    }
+}
+
+fn modo_a_dtype(mode: u32) -> u8 {
+    match mode & S_IFMT {
+        S_IFDIR => DT_DIR,
+        S_IFLNK => DT_LNK,
+        S_IFCHR => DT_CHR,
+        S_IFBLK => DT_BLK,
+        _ => DT_REG,
+    }
 }
 
 fn sumar_dir_acotado(dir_c: &[u8], depth: usize, rem: &mut usize) -> u64 {
@@ -1236,6 +1477,13 @@ pub unsafe extern "C" fn tahoe_metal_path(guest: *const c_char, out: *mut c_char
             return 1;
         }
     }
+    if overlays_hay() {
+        // SAFETY: `out` tiene `cap` bytes escribibles según precondición.
+        let dst = unsafe { slice::from_raw_parts_mut(out.cast::<u8>(), cap) };
+        if overlay_guest_a_host(gb, dst).is_some() {
+            return 1;
+        }
+    }
     0
 }
 
@@ -1280,6 +1528,13 @@ pub unsafe extern "C" fn tahoe_metal_guest(host: *const c_char, out: *mut c_char
                     return 1;
                 }
             }
+        }
+    }
+    if overlays_hay() {
+        // SAFETY: `out` tiene `cap` bytes escribibles.
+        let dst = unsafe { slice::from_raw_parts_mut(out.cast::<u8>(), cap) };
+        if overlay_host_a_guest(hb, dst).is_some() {
+            return 1;
         }
     }
     0
@@ -1398,7 +1653,7 @@ fn guest_dev(d: u64) -> u32 {
         }
     }
     if !root_bytes().is_empty()
-        && (d == root_dev() || d == metal_overlay_dev() || d == audio_overlay_dev())
+        && (d == root_dev() || d == metal_overlay_dev() || d == audio_overlay_dev() || overlay_es_dev(d))
     {
         return darwin_dev_calc(EMU_DISK_MAJOR, ROOT_VOLUME_MINOR);
     }
@@ -1518,6 +1773,9 @@ fn resolve_bytes<'a>(guest: &'a [u8], buf: &'a mut [u8]) -> &'a [u8] {
             let n = escribir_cstr(buf, &[adb, b"/TahoeAudio.driver", suf]);
             return &buf[..n];
         }
+    }
+    if let Some(n) = overlay_guest_a_host(g, buf) {
+        return &buf[..n];
     }
     let rb = root_bytes();
     if !rb.is_empty() && g.first() == Some(&b'/') && !es_host_passthrough(g) {
@@ -3563,8 +3821,19 @@ unsafe extern "C" fn bsd_getattrlistbulk(c: *mut Ctx) -> c_long {
 
     let is_volumes = (0..4096).contains(&fd) && dfd_es_volumes(fd);
     let is_audio_hal = (0..4096).contains(&fd) && !is_volumes && dfd_es_audio_hal(fd);
+    let ov_mask = if (0..4096).contains(&fd) && overlays_hay() {
+        let mut ds_ov = linux_stat_zero();
+        if sys_fstat(fd, &mut ds_ov) == 0 {
+            overlay_parent_mask(ds_ov.st_dev, ds_ov.st_ino)
+        } else {
+            0
+        }
+    } else {
+        0
+    };
     let mut saw_linux = false;
     let mut saw_audio = false;
+    let mut saw_ov_mask = 0u16;
     loop {
         // SAFETY: `lseek(SEEK_CUR)` y `SYS_getdents64` sobre `fd` y `lin` válido.
         let start = unsafe { lseek(fd, 0, 1) };
@@ -3578,7 +3847,57 @@ unsafe extern "C" fn bsd_getattrlistbulk(c: *mut Ctx) -> c_long {
         if is_audio_hal && n > 0 && start == 0 {
             AUDIO_SYNTH[fd as usize].store(false, Ordering::Relaxed);
         }
+        if ov_mask != 0 && n > 0 && start == 0 {
+            OVERLAY_SYNTH[fd as usize].store(0, Ordering::Relaxed);
+        }
         if n == 0 {
+            if ov_mask != 0 {
+                let mut prev_done = OVERLAY_SYNTH[fd as usize].load(Ordering::Relaxed) | saw_ov_mask;
+                for idx in 0..MAX_OVERLAYS {
+                    let bit = 1u16 << idx;
+                    if (ov_mask & bit) == 0 || (prev_done & bit) != 0 {
+                        continue;
+                    }
+                    let Some(sl) = overlay_slot_copia(idx) else { continue };
+                    let mut s = linux_stat_zero();
+                    if sys_stat(sl.host.as_ptr().cast(), &mut s) != 0 {
+                        prev_done |= bit;
+                        continue;
+                    }
+                    fid_note(s.st_ino, sl.guest_bytes());
+                    let meta = AttrObjetoMeta {
+                        guest_dev: guest_dev(s.st_dev),
+                        mode: s.st_mode,
+                        ino: s.st_ino,
+                        par_ino: dir_ino,
+                        nlink: s.st_nlink,
+                        uid_guest: guest_uid(s.st_uid),
+                        gid_guest: guest_gid(s.st_gid),
+                        uid_raw: s.st_uid,
+                        euid_host: euid_h,
+                        size: s.st_size,
+                        blocks: s.st_blocks,
+                        blksize: s.st_blksize,
+                        rdev: s.st_rdev,
+                        atime: (s.st_atim.tv_sec, s.st_atim.tv_nsec),
+                        mtime: (s.st_mtim.tv_sec, s.st_mtim.tv_nsec),
+                        ctime: (s.st_ctim.tv_sec, s.st_ctim.tv_nsec),
+                        name: sl.name_bytes(),
+                        fullpath: sl.guest_bytes(),
+                        nofirm_path: b"",
+                        is_mountpoint: false,
+                    };
+                    let mut ebuf = [0u8; 2048];
+                    let en = pack_entry(&mut ebuf, common, dir, file, cmnext, &meta, pack_inval);
+                    if used + en <= gsize {
+                        out.as_mut_slice()[used..used + en].copy_from_slice(&ebuf[..en]);
+                        used += en;
+                        count += 1;
+                        prev_done |= bit;
+                    }
+                }
+                OVERLAY_SYNTH[fd as usize].store(prev_done, Ordering::Relaxed);
+            }
             if is_audio_hal && !saw_audio && !AUDIO_SYNTH[fd as usize].swap(true, Ordering::Relaxed) {
                 let adir = audio_dir_cached();
                 if !adir.is_null() {
@@ -3686,6 +4005,19 @@ unsafe extern "C" fn bsd_getattrlistbulk(c: *mut Ctx) -> c_long {
             if is_audio_hal && name.eq_ignore_ascii_case(b"TahoeAudio.driver") {
                 saw_audio = true;
                 AUDIO_SYNTH[fd as usize].store(true, Ordering::Relaxed);
+            }
+            if ov_mask != 0 {
+                for idx in 0..MAX_OVERLAYS {
+                    let bit = 1u16 << idx;
+                    if (ov_mask & bit) != 0 && (saw_ov_mask & bit) == 0 {
+                        if let Some(sl) = overlay_slot_copia(idx) {
+                            if name.eq_ignore_ascii_case(sl.name_bytes()) {
+                                saw_ov_mask |= bit;
+                                OVERLAY_SYNTH[fd as usize].fetch_or(bit, Ordering::Relaxed);
+                            }
+                        }
+                    }
+                }
             }
             let mut name_c = [0u8; 256];
             escribir_cstr(&mut name_c, &[name]);
@@ -3797,6 +4129,7 @@ unsafe extern "C" fn bsd_fchdir(c: *mut Ctx) -> c_long {
 static DEV_SYNTH: [AtomicBool; 4096] = [const { AtomicBool::new(false) }; 4096];
 static VOL_SYNTH: [AtomicBool; 4096] = [const { AtomicBool::new(false) }; 4096];
 static AUDIO_SYNTH: [AtomicBool; 4096] = [const { AtomicBool::new(false) }; 4096];
+static OVERLAY_SYNTH: [AtomicU16; 4096] = [const { AtomicU16::new(0) }; 4096];
 
 /// # Safety
 /// `c` es un puntero válido a `struct ctx`.
@@ -3836,6 +4169,11 @@ unsafe extern "C" fn bsd_getdirentries64(c: *mut Ctx) -> c_long {
         && !is_volumes
         && !audio_dir_cached().is_null()
         && audio_hal_dir_id().is_some_and(|(ad, ai)| ds.st_dev == ad && ds.st_ino == ai);
+    let ov_mask = if have_ds && !is_dev && !is_volumes {
+        overlay_parent_mask(ds.st_dev, ds.st_ino)
+    } else {
+        0
+    };
     if is_dev && n > 0 && start == 0 {
         DEV_SYNTH[fd as usize].store(false, Ordering::Relaxed);
     }
@@ -3844,6 +4182,67 @@ unsafe extern "C" fn bsd_getdirentries64(c: *mut Ctx) -> c_long {
     }
     if is_audio_hal && n > 0 && start == 0 {
         AUDIO_SYNTH[fd as usize].store(false, Ordering::Relaxed);
+    }
+    if ov_mask != 0 && n > 0 && start == 0 {
+        OVERLAY_SYNTH[fd as usize].store(0, Ordering::Relaxed);
+    }
+    if ov_mask != 0 && n > 0 {
+        let lin = lin_buf.as_slice();
+        let mut p = 0usize;
+        let tot = n as usize;
+        while p + 19 <= tot {
+            let rl = u16::from_ne_bytes([lin[p + 16], lin[p + 17]]) as usize;
+            if rl < 19 || p + rl > tot {
+                break;
+            }
+            let nm = cstr_bytes(&lin[p + 19..p + rl]);
+            for idx in 0..MAX_OVERLAYS {
+                let bit = 1u16 << idx;
+                if (ov_mask & bit) != 0 {
+                    if let Some(sl) = overlay_slot_copia(idx) {
+                        if nm.eq_ignore_ascii_case(sl.name_bytes()) {
+                            OVERLAY_SYNTH[fd as usize].fetch_or(bit, Ordering::Relaxed);
+                        }
+                    }
+                }
+            }
+            p += rl;
+        }
+    }
+    if ov_mask != 0 && n == 0 {
+        let mut done = OVERLAY_SYNTH[fd as usize].load(Ordering::Relaxed);
+        let lin = lin_buf.as_mut_slice();
+        let mut used_lin = 0usize;
+        for idx in 0..MAX_OVERLAYS {
+            let bit = 1u16 << idx;
+            if (ov_mask & bit) == 0 || (done & bit) != 0 {
+                continue;
+            }
+            let Some(sl) = overlay_slot_copia(idx) else { continue };
+            let mut ostat = linux_stat_zero();
+            if sys_stat(sl.host.as_ptr().cast(), &mut ostat) != 0 {
+                done |= bit;
+                continue;
+            }
+            let nm = sl.name_bytes();
+            let rl = (19 + nm.len() + 1 + 7) & !7;
+            if used_lin + rl > lin.len() {
+                break;
+            }
+            lin[used_lin..used_lin + rl].fill(0);
+            lin[used_lin..used_lin + 8].copy_from_slice(&ostat.st_ino.to_ne_bytes());
+            lin[used_lin + 8..used_lin + 16]
+                .copy_from_slice(&((0x7ffd_0100i64 + idx as i64)).to_ne_bytes());
+            lin[used_lin + 16..used_lin + 18].copy_from_slice(&(rl as u16).to_ne_bytes());
+            lin[used_lin + 18] = modo_a_dtype(ostat.st_mode);
+            lin[used_lin + 19..used_lin + 19 + nm.len()].copy_from_slice(nm);
+            used_lin += rl;
+            done |= bit;
+        }
+        OVERLAY_SYNTH[fd as usize].store(done, Ordering::Relaxed);
+        if used_lin > 0 {
+            n = used_lin as c_long;
+        }
     }
     if is_audio_hal && n > 0 {
         let lin = lin_buf.as_slice();

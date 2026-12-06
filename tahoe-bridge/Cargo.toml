@@ -1,0 +1,20 @@
+[package]
+name = "tahoe-bridge"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "tahoe_bridge"
+path = "src/lib.rs"
+
+[[bin]]
+name = "limac-bridge"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
