@@ -4751,6 +4751,7 @@ pub(crate) fn io_user_client_trap(port: u32, idx: u32, p: &[u64; 6]) -> c_long {
 
 // ------------------------------------------------------------------ trazas y servidor MIG IOKit
 
+#[allow(dead_code)]
 fn notif_send_msg(wake: u32, port: u32, notif_type: i32, rref: &[u64; 8], nref: usize) {
     if wake == 0 {
         return;
@@ -4800,28 +4801,26 @@ fn rp_props(rep: &mut [u8], h: &MachHdr, v: *const Val, xml: bool) -> usize {
 /// Servidor MIG de IOKit (`device.defs`, ids 2800..2890).
 /// Devuelve la longitud escrita en `rep` y fija `*handled = true` si el identificador fue reconocido.
 pub(crate) fn mig_iokit(h: &MachHdr, req: &[u8], rep: &mut [u8], handled: &mut bool) -> usize {
-    let mut pending_notif: Option<(u32, u32, i32, [u64; 8], usize)> = None;
-    let n = {
-        let mut st = IO_LOCK.bloquear();
-        *handled = true;
-        st.io_init();
-        if io_trace_on() {
-            // SAFETY: `io_name_of` termina en NUL.
-            unsafe {
-                logf_(
-                    c"    IOKIT <%d> %s(%d) port=0x%x\n".as_ptr(),
-                    pid_actual(),
-                    io_name_of(h.id).as_ptr(),
-                    h.id,
-                    h.remote,
-                );
-            }
+    let mut st = IO_LOCK.bloquear();
+    *handled = true;
+    st.io_init();
+    if io_trace_on() {
+        // SAFETY: `io_name_of` termina en NUL.
+        unsafe {
+            logf_(
+                c"    IOKIT <%d> %s(%d) port=0x%x\n".as_ptr(),
+                pid_actual(),
+                io_name_of(h.id).as_ptr(),
+                h.id,
+                h.remote,
+            );
         }
-        let mut q = Rq::new(h, req);
-        let ent = st.obj_ent(h.remote);
-        let self_idx = st.obj_idx_by_port(h.remote);
-        let mut sbuf1 = [0u8; 4100];
-        let mut sbuf2 = [0u8; 4100];
+    }
+    let mut q = Rq::new(h, req);
+    let ent = st.obj_ent(h.remote);
+    let self_idx = st.obj_idx_by_port(h.remote);
+    let mut sbuf1 = [0u8; 4100];
+    let mut sbuf2 = [0u8; 4100];
 
         match h.id {
             2877 => rp_u64(rep, h, 1),
@@ -5350,9 +5349,9 @@ pub(crate) fn mig_iokit(h: &MachHdr, req: &[u8], rep: &mut [u8], handled: &mut b
                         st.o[oi].nref = nref;
                         st.o[oi].it = it;
                         let oport = st.o[oi].port;
-                        if cnt > 0 && wake != 0 {
-                            pending_notif = Some((wake, oport, ntype, rref, nref));
-                        }
+                        // En XNU `IOServiceAddMatchingNotification` devuelve los servicios ya
+                        // presentes en el iterador `oport` y NO envía mensaje Mach inicial; solo
+                        // dispara `wake` ante futuros servicios tras vaciar el iterador.
                         if res_exp { rp_port_res(rep, h, oport, 0) } else { reply_port(rep, h, oport, 17) }
                     }
                 }
@@ -5689,9 +5688,4 @@ pub(crate) fn mig_iokit(h: &MachHdr, req: &[u8], rep: &mut [u8], handled: &mut b
                 0
             }
         }
-    };
-    if let Some((wake, oport, ntype, rref, nref)) = pending_notif {
-        notif_send_msg(wake, oport, ntype, &rref, nref);
-    }
-    n
 }

@@ -326,8 +326,20 @@ pub fn codificar_task_vm_info(vsz: u64, rss: u64, pg: u32, cap: i32, out: &mut [
     put_u64(out, 24, rss);      // resident_size_peak
     put_u64(out, 48, rss);      // internal
     put_u64(out, 56, rss);      // internal_peak
-    put_u64(out, 136, rss);     // phys_footprint
+    put_u64(out, 144, rss);     // phys_footprint (rev1, tras compressed_lifetime en 136..144)
+    put_u64(out, 168, rss);     // ledger_phys_footprint_peak (rev3)
     Some(words)
+}
+
+/// Serializa `struct ipc_info_space_basic` (24 bytes, MIG 3235 `mach_port_space_basic_info`).
+pub fn codificar_ipc_info_space_basic(inuse: u32, out: &mut [u8; 24]) {
+    let table_size = inuse.max(64).checked_next_power_of_two().unwrap_or(1 << 20);
+    let table_next = table_size.saturating_mul(2);
+    out[0..4].copy_from_slice(&0x3u32.to_le_bytes());      // iisb_genno_mask
+    out[4..8].copy_from_slice(&table_size.to_le_bytes());  // iisb_table_size
+    out[8..12].copy_from_slice(&table_next.to_le_bytes()); // iisb_table_next
+    out[12..16].copy_from_slice(&inuse.to_le_bytes());     // iisb_table_inuse
+    out[16..24].fill(0);                                   // iisb_reserved[2]
 }
 
 pub const KERN_SUCCESS: i32 = 0;
@@ -575,6 +587,16 @@ mod tests {
         assert_eq!(u32::from_le_bytes(raw[12..16].try_into().unwrap()), 4096);
         assert_eq!(u64::from_le_bytes(raw[16..24].try_into().unwrap()), 0x40_0000);
         assert_eq!(u64::from_le_bytes(raw[48..56].try_into().unwrap()), 0x40_0000);
-        assert_eq!(u64::from_le_bytes(raw[136..144].try_into().unwrap()), 0x40_0000);
+        assert_eq!(u64::from_le_bytes(raw[136..144].try_into().unwrap()), 0);
+        assert_eq!(u64::from_le_bytes(raw[144..152].try_into().unwrap()), 0x40_0000);
+        assert_eq!(u64::from_le_bytes(raw[168..176].try_into().unwrap()), 0x40_0000);
+    }
+    #[test] fn ipc_info_space_basic_codifica_conteo(){
+        let mut raw = [0u8; 24];
+        codificar_ipc_info_space_basic(75, &mut raw);
+        assert_eq!(u32::from_le_bytes(raw[0..4].try_into().unwrap()), 3);
+        assert_eq!(u32::from_le_bytes(raw[4..8].try_into().unwrap()), 128);
+        assert_eq!(u32::from_le_bytes(raw[8..12].try_into().unwrap()), 256);
+        assert_eq!(u32::from_le_bytes(raw[12..16].try_into().unwrap()), 75);
     }
 }

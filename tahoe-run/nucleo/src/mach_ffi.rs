@@ -1426,6 +1426,19 @@ fn mig_kext_request(req: &MachHdr, r: &mut [u8]) -> usize {
     80
 }
 
+fn mig_mach_port_space_basic_info(req: &MachHdr, r: &mut [u8]) -> usize {
+    let pid = match pid_de_tarea(req.remote, true) {
+        Ok(p) => p,
+        Err(kr) => return reply_begin(r, req, kr),
+    };
+    let inuse = crate::port_ffi::port_count_for_pid(pid).max(1);
+    let mut info = [0u8; 24];
+    mach_mig::codificar_ipc_info_space_basic(inuse, &mut info);
+    let n = reply_begin(r, req, KERN_SUCCESS);
+    r[n..n + 24].copy_from_slice(&info);
+    n + 24
+}
+
 fn mig_mach_port_space_info(req: &MachHdr, r: &mut [u8]) -> usize {
     // Respuesta compleja: 2 OOL (`table_info`, `tree_info`) vacíos + `NDR` + `ipc_info_space_t` (24B) + 2 contadores.
     r[..100].fill(0);
@@ -1789,7 +1802,9 @@ fn mig_task_info(req: &MachHdr, m: &[u8], r: &mut [u8]) -> usize {
     }
     let need = match flavor {
         5 => 10,
+        7 => 8,
         20 => 12,
+        21 => 12,
         3 => 4,
         10 => 5,
         2 => 8,
@@ -1829,8 +1844,40 @@ fn mig_task_info(req: &MachHdr, m: &[u8], r: &mut [u8]) -> usize {
         };
         let vsz = g[20] as u64;
         let rss = (g[21] as u64).saturating_mul(pg);
-        let ut = mach_planificacion::ticks(f[11], hz);
-        let stm = mach_planificacion::ticks(f[12], hz);
+        // En XNU:
+        // - `TASK_BASIC_INFO` (5) y `TASK_BASIC_INFO_64` (20) devuelven el tiempo de CPU de los
+        //   hilos *terminados*; `top` suma estos valores más `thread_info(THREAD_BASIC_INFO)` de
+        //   cada hilo vivo. Si devolviéramos el total del proceso aquí también, se contaría doble
+        //   y al salir un hilo la suma bajaría provocando underflow en `%CPU`.
+        // - `TASK_THREAD_TIMES_INFO` (3) devuelve la suma de los hilos vivos.
+        // - `TASK_POWER_INFO` (21) y `TASK_POWER_INFO_V2` (26) devuelven el total (vivos + terminados).
+        let (ut_ticks, st_ticks) = if flavor == 5 || flavor == 20 || flavor == 3 {
+            let mut pb2 = [0u8; 24];
+            let mut tp = [0u8; 48];
+            copiar_cstr(&mut tp, &[b"/proc/", fmt_u64_dec(hp as u64, &mut pb2), b"/task"]);
+            let mut live_ut = 0i64;
+            let mut live_st = 0i64;
+            for_each_numeric_dir(tp.as_ptr().cast(), |raw_tid| {
+                let mut tb = [0u8; 24];
+                let mut sp = [0u8; 96];
+                copiar_cstr(&mut sp, &[cstr_bytes(&tp), b"/", fmt_u64_dec(raw_tid as u64, &mut tb), b"/stat"]);
+                if let Some((st, tf, tc)) = stat_fields_path(sp.as_ptr().cast()) {
+                    if st != b'Z' && st != b'X' && tc >= 13 {
+                        live_ut = live_ut.saturating_add(tf[11].max(0));
+                        live_st = live_st.saturating_add(tf[12].max(0));
+                    }
+                }
+            });
+            if flavor == 3 {
+                (live_ut, live_st)
+            } else {
+                ((f[11] - live_ut).max(0), (f[12] - live_st).max(0))
+            }
+        } else {
+            (f[11], f[12])
+        };
+        let ut = mach_planificacion::ticks(ut_ticks, hz);
+        let stm = mach_planificacion::ticks(st_ticks, hz);
         let mut ut_b = [0u8; 8];
         ut_b[0..4].copy_from_slice(&ut.segundos.to_le_bytes());
         ut_b[4..8].copy_from_slice(&ut.microsegundos.to_le_bytes());
@@ -1864,7 +1911,7 @@ fn mig_task_info(req: &MachHdr, m: &[u8], r: &mut [u8]) -> usize {
             let v = [(f[7] + f[9]) as i32, f[9] as i32];
             o[0..4].copy_from_slice(&v[0].to_le_bytes());
             o[4..8].copy_from_slice(&v[1].to_le_bytes());
-        } else if flavor == 26 {
+        } else if flavor == 21 || flavor == 26 {
             let ut_ns = (ut.segundos as u64)
                 .saturating_mul(1_000_000_000)
                 .saturating_add((ut.microsegundos as u64).saturating_mul(1_000));
@@ -2507,11 +2554,26 @@ unsafe extern "C" fn mach_msg2(c: *mut Ctx) -> c_long {
         }
         425 => mig_kext_request(&h, rep),
         3223 => mig_mach_port_space_info(&h, rep),
+        3235 => mig_mach_port_space_basic_info(&h, rep),
         3230 => {
             // `mach_port_kobject`: respuesta simple de 48 bytes (`object_type: u32` + `object_addr: u64`).
             let n0 = reply_begin(rep, &h, KERN_SUCCESS);
             rep[n0..n0 + 12].fill(0);
             n0 + 12
+        }
+        3421 => {
+            // `task_policy_get(task, flavor, policy_info, &count, &get_default)`
+            if req.len() < 44 {
+                reply_begin(rep, &h, KERN_INVALID_ARG)
+            } else {
+                let cnt = (u32::from_le_bytes(req[36..40].try_into().unwrap()) as usize).min(16);
+                let n0 = reply_begin(rep, &h, KERN_SUCCESS);
+                rep[n0..n0 + 4].copy_from_slice(&(cnt as u32).to_le_bytes());
+                let nb = cnt * 4;
+                rep[n0 + 4..n0 + 4 + nb].fill(0);
+                rep[n0 + 4 + nb..n0 + 8 + nb].copy_from_slice(&1u32.to_le_bytes());
+                n0 + 8 + nb
+            }
         }
         3460 | 3630 => {
             // `{task,thread}_get_exception_ports_info`: 0 manejadores (`masksCnt = 0`, resto `SameCount`).
@@ -2709,8 +2771,11 @@ unsafe extern "C" fn mach_msg2(c: *mut Ctx) -> c_long {
                 if other && (flavor == 3 || flavor == 10) {
                     let htid = crate::cs_ffi::proc_host_pid(tid);
                     let mut tb = [0u8; 24];
-                    let mut p = [0u8; 48];
-                    copiar_cstr(&mut p, &[b"/proc/", fmt_u64_dec(htid.max(0) as u64, &mut tb), b"/stat"]);
+                    let mut p = [0u8; 80];
+                    // En Linux, `/proc/<tid>/stat` siempre suma todos los hilos del grupo (TGID);
+                    // `/proc/<tid>/task/<tid>/stat` devuelve el tiempo individual del hilo.
+                    let htid_s = fmt_u64_dec(htid.max(0) as u64, &mut tb);
+                    copiar_cstr(&mut p, &[b"/proc/", htid_s, b"/task/", htid_s, b"/stat"]);
                     if htid > 0 {
                     if let Some((st, f, fc)) = stat_fields_path(p.as_ptr().cast()) {
                         if fc < 17 {
@@ -2741,6 +2806,19 @@ unsafe extern "C" fn mach_msg2(c: *mut Ctx) -> c_long {
                         failed = true;
                     }
                 } else if flavor == 3 {
+                    if let Some((_, f, fc)) = stat_fields_path(c"/proc/thread-self/stat".as_ptr()) {
+                        if fc >= 13 {
+                            // SAFETY: `sysconf` válido.
+                            let hz = unsafe { sysconf(SC_CLK_TCK) };
+                            let u = mach_planificacion::ticks(f[11], hz);
+                            let s = mach_planificacion::ticks(f[12], hz);
+                            info[0] = u.segundos as u32;
+                            info[1] = u.microsegundos as u32;
+                            info[2] = s.segundos as u32;
+                            info[3] = s.microsegundos as u32;
+                        }
+                    }
+                    info[5] = 1;
                     info[6] = 1;
                     outc = 10;
                 } else if flavor == 4 {

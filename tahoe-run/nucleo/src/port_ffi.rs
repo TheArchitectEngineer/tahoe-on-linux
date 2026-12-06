@@ -1271,6 +1271,28 @@ fn make_wake_socket(name: u32, rpid: i32) -> c_int {
     unsafe { fd_hi(s) }
 }
 
+/// Cuenta los derechos de recepción Mach activos pertenecientes al PID invitado `pid`
+/// (usado por `mach_port_space_basic_info` MIG 3235 y `top`).
+pub fn port_count_for_pid(pid: i32) -> u32 {
+    if pid <= 0 {
+        return 0;
+    }
+    let s = lock();
+    let mut n = 0u32;
+    // SAFETY: `shm->lk` está tomado; solo lee `.used` y `.rpid` sin copiar los 208 B de `Sport`.
+    unsafe {
+        let hw = (addr_of!((*s).hiwater).read() as usize).min(MAXPORTS);
+        for i in 0..hw {
+            let sp = sport_ptr(s, i);
+            if addr_of!((*sp).used).read() != 0 && addr_of!((*sp).rpid).read() == pid {
+                n = n.saturating_add(1);
+            }
+        }
+    }
+    unlock(s);
+    n
+}
+
 fn puertos_de(pid: i32) {
     let (mut n, mut ns, mut held, mut sets, mut queued, mut pd) = (0i32, 0i32, 0i32, 0i32, 0i32, 0i32);
     let (mut insets, mut solo_muertos, mut ns_sin, mut msgs, mut sin_ns_ni_usuarios) =

@@ -27,7 +27,8 @@ use core::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering};
 
 use crate::runtime::{
     apply_slide_v2_buf, buscar_home_passwd, buscar_rebanada_fat_x86_64,
-    buscar_seccion_all_image_info, emulate_sidt_decodificar, es_lib_cpu_sidt, es_subcache_nombre,
+    buscar_seccion_all_image_info, codificar_rusage_info, emulate_sidt_decodificar,
+    es_lib_cpu_sidt, es_subcache_nombre,
     guest_strip_root, parsear_macho_hdr64, parsear_proc_status,
     patch_cpu_sidt_match, put_bsdinfo, put_bsdshortinfo, resolve_skip, round_up, watch_path_args,
     ProcInfoSnap, SlideInfo2, PAGE, REG_EFL, REG_R10, REG_R8, REG_R9, REG_RAX, REG_RBP, REG_RDI,
@@ -3210,9 +3211,45 @@ unsafe extern "C" fn bsd_proc_info(c: *mut Ctx) -> c_long {
             return 0;
         }
         if call == 9 {
-            let z = [0u8; 512];
-            let n = bufsz.min(z.len());
-            return if safe_write(buf, z.as_ptr().cast(), n) == n as isize {
+            // PROC_INFO_CALL_PIDRUSAGE: `libproc` llama `__proc_info(9, pid, flavor, 0, buf, 0)`
+            // con `bufsz == 0`; el tamaño real viene dado por `flavor` (`RUSAGE_INFO_V0..V6`).
+            if buf == 0 {
+                return -D_EFAULT;
+            }
+            let target_pid = if pid <= 0 { getpid() } else { pid };
+            let mut dir = [0 as c_char; 128];
+            if proc_dir(target_pid, dir.as_mut_ptr(), dir.len()) != 0 {
+                return -D_ESRCH;
+            }
+            let mut sp = [0 as c_char; 160];
+            snprintf(sp.as_mut_ptr(), sp.len(), c"%s/stat".as_ptr(), dir.as_ptr());
+            let mut sb = [0u8; 4096];
+            let fd = open(sp.as_ptr(), O_RDONLY | O_CLOEXEC);
+            if fd < 0 {
+                return -D_ESRCH;
+            }
+            let rn = read(fd, sb.as_mut_ptr().cast(), sb.len() - 1);
+            close(fd);
+            if rn <= 0 {
+                return -D_ESRCH;
+            }
+            let Some(st_full) = crate::proc_info::parsear_proc_stat_completo(&sb[..rn as usize]) else {
+                return -D_ESRCH;
+            };
+            let hz = sysconf(SC_CLK_TCK).max(1) as u64;
+            let pg = sysconf(SC_PAGESIZE).max(4096) as u64;
+            let ut_ns = st_full.utime_ticks.saturating_mul(1_000_000_000) / hz;
+            let st_ns = st_full.stime_ticks.saturating_mul(1_000_000_000) / hz;
+            let start_ns = st_full.start_ticks.saturating_mul(1_000_000_000) / hz;
+            let rss_bytes = st_full.rss_pages.saturating_mul(pg);
+            let mut uuid = [0u8; 16];
+            exe_uuid(target_pid, uuid.as_mut_ptr());
+            let mut out = [0u8; 464];
+            let Some(want) = codificar_rusage_info(flavor, &uuid, ut_ns, st_ns, rss_bytes, start_ns, &mut out) else {
+                return -D_EINVAL;
+            };
+            let n = if bufsz != 0 { bufsz.min(want) } else { want };
+            return if safe_write(buf, out.as_ptr().cast(), n) == n as isize {
                 0
             } else {
                 -D_EFAULT

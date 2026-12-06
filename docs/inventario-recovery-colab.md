@@ -280,6 +280,37 @@ Colab CPU x86_64 con RAM ampliada (~50 GiB), Linux `6.6.159+`, `rustc 1.100.1`, 
 
 El registro está en [validacion_estabilidad_launchd.out](../tools/colab/logs/validacion_estabilidad_launchd.out).
 
+## Comandos CLI puntuales (`top`, `iostat`, `screen`, `login`, `textutil`, Perl/Kerberos/Java) en macOS 26.7.3 (`25G342`)
+
+Colab CPU x86_64 con RAM ampliada (~50 GiB), Linux `6.6.159+`, `rustc 1.100.1`, Clang 18.1.3, sobre macOS 26.7.3 (`25G342`) completo en overlay nativo `/content/macos26-completo`. Binario medido de 10 225 512 bytes con SHA-256 `27be016bcee006c220d6e2160bca99f1d2a572af468750b84a6bface151ee6ab`.
+
+`cargo test --lib` terminó con **183/183** pruebas en 0,30 s, sin avisos nuevos.
+
+### Cambios incluidos
+
+- **`top` con métricas reales y cero avisos `sin implementar` (`mach_mig.rs`, `port_ffi.rs`, `mach_ffi.rs`, `runtime.rs`, `main_ffi.rs`):**
+  - MIG `3235` (`mach_port_space_basic_info`) con `port_count_for_pid(pid)` para poblar `#PORTS` real por proceso.
+  - `bsd_proc_info` `call == 9` (`PROC_INFO_CALL_PIDRUSAGE`): soporte de la ABI de `libproc` con `bufsz == 0` y tamaños exactos `RUSAGE_INFO_V0..V6` (`96..=464` bytes), rellenando `ri_uuid`, `ri_user_time`, `ri_system_time`, `ri_resident_size`, `ri_phys_footprint`, `ri_proc_start_abstime` y `ri_*_max_phys_footprint` y poniendo a cero `INSTRS`/`CYCLES`/`POWER` (elimina basura de pila sin inicializar).
+  - `codificar_task_vm_info` (`TASK_VM_INFO = 22`): corregido el desplazamiento de `phys_footprint` (`144`, tras `compressed_lifetime` en `136..144`) y rellenado `ledger_phys_footprint_peak` (`168`), dando valores reales en la columna `MEM`.
+  - MIG `3421` (`task_policy_get`) y `task_info` sabores `7` (`TASK_KERNELMEMORY_INFO`) y `21` (`TASK_POWER_INFO`).
+  - Contabilidad exacta de CPU en `thread_info` (MIG `3612`, leyendo `/proc/<htid>/task/<htid>/stat` y `/proc/thread-self/stat` en lugar del acumulado TGID `/proc/<htid>/stat`) y en `task_info` sabores `5`/`20` (`proc_total - live_sum`, hilos terminados) y `3` (`live_sum`), eliminando la multiplicación por `#TH` en `TIME` y el underflow en `%CPU`/`POWER` cuando salen hilos.
+- **`iostat` con espaciado real y sin muestras `0 0 0` (`iokit_ffi.rs`):**
+  - Eliminado el envío espurio de la notificación Mach inicial (`id=53`) al registrar `IOServiceAddMatchingNotification` (`2868`/`2870`/`2884`): en XNU los servicios ya presentes se devuelven de forma síncrona en el iterador y el puerto `wake` solo se notifica ante nuevos dispositivos, por lo que `CFRunLoopRunInMode` ya no despierta prematuramente a los 0,5 ms en la muestra 2.
+
+### Resultados medidos
+
+- **`iostat -w 1 -c 4`:** las 4 muestras espaciadas exactamente cada `1,000 s` (`17:07:17.658`, `18.656`, `19.657`, `20.659`) con CPU real en todas (`5 4 91`, `0 1 99`, `0 0 99`, `0 0 99`), **0** líneas `0 0 0`.
+- **`top -l 2 -n 6` sin `launchd` y `top -l 2 -n 12` con `launchd`:** `MEM` real (`16M`–`256M+`), `#PORTS` real (`6`–`199+`), `%CPU` y `TIME` reales sin desbordamientos (`coreaudiod 79.2%`, `UserEventAgent 39.2%`, `top 36.2%`, `dasd 2.2%`, `configd 0.7%`), `INSTRS`/`CYCLES` a `0` y **0** avisos `sin implementar`.
+- **Resto de comandos auditados en macOS 26.7.3 (0 caídas):** `screen -v` (`Screen version 4.00.03`), `screen < /dev/null` (`Must be connected to a terminal.`, `rc=1`), `screen -ls` en PTY (`No Sockets found...`), `login` (`login:`, `rc=0` sin PTY y prompt en PTY), `textutil -convert html` (`rc=0` con y sin `launchd`, 528–532 B), `kgetcred --help` (`rc=0`), `json_xs5.34` (`{"a":1}`, `rc=0`), `package-stash-conflicts` (`rc=0`), `net-snmp-create-v3-user -h` (`rc=0`), `java -version` y `javac -version` (`Unable to locate a Java Runtime.`, `rc=1`, comportamiento idéntico a un Mac sin JDK). `pbcopy`/`pbpaste` salen limpiamente (`rc=1`, sin caída) a falta del `LaunchAgent` `pboard` de sesión gráfica Aqua (Issue `#14`).
+- **`bateria.sh` completo (`modo=completo`, `OMITIR_CARGO=1`, `REPETICIONES=2`, `MEM_T1=60`, `MEM_T2=120`):** **`fallos=0`**:
+  - `discos.sh`: `salida 0`, `VEREDICTO: correcto`; `diskutil_completo.sh`: **11/11** (`fallos=0`); `iokit_linux.sh`: **9/9** (`fallos=0`); `llaveros.sh`: OK (`System unlock is working`).
+  - `shell_survey.sh` (82 órdenes x2): `recorrido 1: OK=78 NO_DISP=2 ERR=2 COLGADA=0 SEÑAL=0`, `recorrido 2: OK=78 NO_DISP=2 ERR=2 COLGADA=0 SEÑAL=0`.
+  - Shell 23/24 (`trap_cruzado(139)`), señales externas 3/3, PTY 4/4.
+  - `WindowServer`: `Anonymous 34.9 → 34.9 MB` (`0.0 MB más`, regiones `505 → 504`, `Pss 65 MB`).
+  - `/dev/shm`: **0 procesos, 0 archivos activos, 0 huérfanos**.
+
+El registro está en [validacion_cli_comandos.out](../tools/colab/logs/validacion_cli_comandos.out).
+
 ## Pendiente
 
 Determinar por qué el estado de los discos anunciado a `diskutil` varía entre arranques consecutivos y diagnosticar el bloqueo intermitente de llaveros. La comparación A/B no reproduce una regresión exclusiva del commit de JXA, pero tampoco permite dar la batería de Recovery por estable.

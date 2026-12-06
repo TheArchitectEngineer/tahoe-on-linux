@@ -386,6 +386,49 @@ pub fn parsear_proc_status(status_bytes: &[u8], snap: &mut ProcInfoSnap) {
     }
 }
 
+/// Tamaño exacto en bytes de `struct rusage_info_v0..v6` según XNU `<bsd/sys/resource.h>`.
+#[must_use]
+pub const fn rusage_info_size(flavor: i32) -> Option<usize> {
+    match flavor {
+        0 => Some(96),
+        1 => Some(144),
+        2 => Some(160),
+        3 => Some(232),
+        4 => Some(296),
+        5 => Some(304),
+        6 => Some(464),
+        _ => None,
+    }
+}
+
+/// Serializa `struct rusage_info_v{0..6}` para `proc_pid_rusage` (`PROC_INFO_CALL_PIDRUSAGE = 9`).
+/// Devuelve el número exacto de bytes escritos (`96..=464`) o `None` si `flavor` es inválido.
+pub fn codificar_rusage_info(
+    flavor: i32,
+    uuid: &[u8; 16],
+    ut_ns: u64,
+    st_ns: u64,
+    rss_bytes: u64,
+    start_ns: u64,
+    out: &mut [u8; 464],
+) -> Option<usize> {
+    let sz = rusage_info_size(flavor)?;
+    out[..sz].fill(0);
+    out[0..16].copy_from_slice(uuid);
+    out[16..24].copy_from_slice(&ut_ns.to_le_bytes());       // ri_user_time
+    out[24..32].copy_from_slice(&st_ns.to_le_bytes());       // ri_system_time
+    out[64..72].copy_from_slice(&rss_bytes.to_le_bytes());   // ri_resident_size
+    out[72..80].copy_from_slice(&rss_bytes.to_le_bytes());   // ri_phys_footprint
+    out[80..88].copy_from_slice(&start_ns.to_le_bytes());    // ri_proc_start_abstime
+    if sz >= 248 {
+        out[240..248].copy_from_slice(&rss_bytes.to_le_bytes()); // ri_lifetime_max_phys_footprint
+    }
+    if sz >= 288 {
+        out[280..288].copy_from_slice(&rss_bytes.to_le_bytes()); // ri_interval_max_phys_footprint
+    }
+    Some(sz)
+}
+
 /// Serializa `struct proc_bsdinfo` (136 bytes) según la ABI de XNU.
 pub fn put_bsdinfo(out: &mut [u8; 136], pi: &ProcInfoSnap, is_session_leader: bool) {
     out.fill(0);
@@ -782,5 +825,29 @@ mod tests {
         // Sin sección coincidente -> None
         cmds[s1..s1 + 16].copy_from_slice(b"__otra_seccion\0\0");
         assert_eq!(buscar_seccion_all_image_info(&cmds, 1, 0), None);
+    }
+
+    #[test]
+    fn rusage_info_v0_a_v6_tamanos_y_campos_xnu() {
+        assert_eq!(rusage_info_size(-1), None);
+        assert_eq!(rusage_info_size(7), None);
+        let expected = [(0, 96), (1, 144), (2, 160), (3, 232), (4, 296), (5, 304), (6, 464)];
+        let uuid = [0xabu8; 16];
+        let mut out = [0xffu8; 464];
+        for (flv, sz) in expected {
+            assert_eq!(codificar_rusage_info(flv, &uuid, 1000, 2000, 32 * 1024 * 1024, 500, &mut out), Some(sz));
+            assert_eq!(&out[0..16], &uuid);
+            assert_eq!(u64::from_le_bytes(out[16..24].try_into().unwrap()), 1000);
+            assert_eq!(u64::from_le_bytes(out[24..32].try_into().unwrap()), 2000);
+            assert_eq!(u64::from_le_bytes(out[64..72].try_into().unwrap()), 32 * 1024 * 1024);
+            assert_eq!(u64::from_le_bytes(out[72..80].try_into().unwrap()), 32 * 1024 * 1024);
+            assert_eq!(u64::from_le_bytes(out[80..88].try_into().unwrap()), 500);
+            if sz >= 288 {
+                assert_eq!(u64::from_le_bytes(out[240..248].try_into().unwrap()), 32 * 1024 * 1024);
+                assert_eq!(u64::from_le_bytes(out[248..256].try_into().unwrap()), 0); // ri_instructions
+                assert_eq!(u64::from_le_bytes(out[256..264].try_into().unwrap()), 0); // ri_cycles
+                assert_eq!(u64::from_le_bytes(out[280..288].try_into().unwrap()), 32 * 1024 * 1024);
+            }
+        }
     }
 }

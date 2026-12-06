@@ -13,6 +13,10 @@ Lista de trabajo del macOS 26 completo sobre tahoe-run, en orden de prioridad. S
 
 
 ## Hecho recientemente
+- **Comandos CLI puntuales (`top`, `iostat`, `screen`, `login`, `textutil`, Perl/Kerberos/Java) validados en Colab en macOS 26.7.3 (`25G342`):**
+  - `top`: implementado MIG `3235` (`mach_port_space_basic_info` con conteo real de puertos por PID), MIG `3421` (`task_policy_get`), `task_info` sabores `7` y `21`, corregido `phys_footprint` en `TASK_VM_INFO` (`+144`) y `bsd_proc_info` `call == 9` (`PROC_INFO_CALL_PIDRUSAGE` con `bufsz == 0` y tamaños XNU `V0..V6`), y corregida la contabilidad por hilo en `thread_info` (`/proc/<htid>/task/<htid>/stat`) y `TASK_BASIC_INFO` (hilos terminados): `MEM`, `#PORTS`, `%CPU`, `TIME` y `POWER` reales con `0` basura y `0` avisos `sin implementar`.
+  - `iostat`: eliminada la notificación Mach inicial espuria (`id=53`) en `IOServiceAddMatchingNotification`, corrigiendo el despertar prematuro de `CFRunLoopRunInMode` a los 0,5 ms; `iostat -w 1 -c 4` espacia las 4 muestras exactamente cada `1,000 s` sin líneas `0 0 0`.
+  - Comprobados sin caídas en macOS 26.7.3: `screen` (`-v`, `< /dev/null`, `-ls` en PTY), `login` (`login:` en PTY y `< /dev/null`), `textutil` (con y sin `launchd`), `kgetcred`, `json_xs5.34`, `package-stash-conflicts`, `net-snmp-create-v3-user`, `java`/`javac` (`Unable to locate a Java Runtime.`, `rc=1`) y `bateria.sh` en `modo=completo` con `fallos=0`, `shell_survey.sh` `78/82 OK` (`0` colgadas, `0` señales en 2/2 pasadas) y `0` fugas `/dev/shm` ([`validacion_cli_comandos.out`](../tools/colab/logs/validacion_cli_comandos.out)).
 - **Estabilidad y velocidad bajo `launchd` (Issue `#15` cerrado, validado en Colab en macOS 26.7.3 `25G342`):**
   - `GuardiaCerrojo::esperar_hasta` sobre futex real en `wq_main` y `wl_owner_poll` (elimina el `nanosleep(20 ms)` en cada trabajo de cola), `WQ_MAX_HILOS` de `48` a `128`, cierre de la carrera de propietario en `wl_watch`/`wq_run_job` (`0` caídas `Invalid wlh state` en `opendirectoryd`).
   - Puertos Mach y tabla `Shold` en O(1) (`port_free_head`, `sh_bucket`/`sh_next`/`sh_free_head`, barrido de conjuntos en `destroy_locked` solo cuando `is_set != 0`, `make_wake_socket` fuera de `shm->lk`, `dn_hw`/`so_hw` y registros de depuración fuera de la ruta caliente).
@@ -123,10 +127,8 @@ Lista de trabajo del macOS 26 completo sobre tahoe-run, en orden de prioridad. S
    - Queda por optimizar, si hiciera falta en discos lentos: `say -v ?` en el primer minuto tras arrancar (espera a `coreaudiod`/`lsd`) y el tiempo de arranque inicial de `logd` (`firehose_send_register`) y servicios secundarios (`cryptexd`, `diskmanagementstartup`, `triald_system`, `cloudd`).
 2. **Caídas**:
    - `shortcuts`: ya no se cae; ahora dice «Couldn’t communicate with a helper application».
-   - `screen` (sin terminal debería salir con «Must be connected to a terminal»).
-   - `login` (debería pedir el nombre o salir con error, no caerse).
-   - El resto de los SIGILL: `kextutil`, `vpnd`, `snmptrapd`, `kgetcred`, `json_xs5.34`, `kill.d`,
-     `net-snmp-create-v3-user`, `package-stash-conflicts`.
+   - Resueltos y verificados sin caídas en macOS 26.7.3: `screen`, `login`, `kgetcred`, `json_xs5.34`, `net-snmp-create-v3-user`, `package-stash-conflicts`, `java`, `javac`.
+   - Pendientes de revisar solo herramientas de núcleo/red heredadas: `kextutil`, `vpnd`, `snmptrapd`, `kill.d`.
 3. **Repetir el inventario completo** (`tools/inventario_total.sh`, 1167 programas) con todo lo arreglado
    (antes: 615 responden, 190 fallos del emulador).
 4. **Pantalla**: que WindowServer dibuje y se vea el escritorio (o el Asistente, si se deshace la preconfiguración);
@@ -175,18 +177,16 @@ Lista de trabajo del macOS 26 completo sobre tahoe-run, en orden de prioridad. S
       Es el camino que usa macOS en los Intel y deja componer a WindowServer con el compositor Metal.
    5. **Metal 2 completo**: lo que quede (argument buffers, samplers constantes de 64 bits, offsets de buffer sin
       alinear, cull mode dinámico, profundidad/estarcido, MSAA...), y pruebas con apps.
-6. **Sesión gráfica**: con ella, `screencapture`, `osascript` y `pbcopy` (hoy se caen por no haber sesión).
+6. **Sesión gráfica**: con ella, `screencapture`, `osascript` y `pbcopy`/`pbpaste` (hoy `pbcopy`/`pbpaste` salen limpiamente con `rc=1` sin caerse por faltar el agente `pboard` de sesión Aqua).
 7. **Servicios secundarios que aún se relanzan**: mobileassetd, softwareupdate, cryptexd, diskmanagementstartup, triald_system, cupsd (los `.plist` de `/Library/Preferences` ya se guardan completos tras implementar `fcntl F_PREALLOCATE`).
 8. **Sonido** dentro de macOS (teclado y ratón ya funcionan, ver «Hecho recientemente»). coreaudiod ya arranca y `say`
    termina, pero no hay tarjeta de sonido: hace falta un dispositivo de audio que macOS vea como propio y que mande el
    sonido a PipeWire/PulseAudio del PC (para oír un vídeo, `say`...).
 9. **Detalles**:
-    - `top`: columnas de memoria y puertos por proceso (`mach_vm_region` 4816, `mach_port_space_basic_info` 3235).
-    - `iostat`: la segunda muestra de CPU sale a 0.
+    - `top` (`MEM`, `#PORTS`, `%CPU`, `TIME`, `POWER`) e `iostat` (espaciado real y CPU sin `0 0 0`): resueltos y validados en macOS 26.7.3.
     - `necp_open` (red).
     - `zprint`: pide las zonas del núcleo de XNU, que no existen en Linux (probablemente se queda así).
-10. **Baja prioridad**: Java (`java`, `javac`... se caen en vez de decir que no hay Java instalado), `kmutil` y lo
-    relacionado con kexts.
+10. **Baja prioridad**: `kmutil` y lo relacionado con kexts (`java`/`javac` ya responden correctamente con «Unable to locate a Java Runtime.» sin caerse).
 11. **PR #9** (orden de la pausa y lo que venga después): fusionar en `main` cuando se quiera.
 12. **Para lo último** (funciona, son detalles):
     - `diskutil apfs list`: los volúmenes Data y Preboot dicen 0 B consumidos (comparten el disco de Linux).

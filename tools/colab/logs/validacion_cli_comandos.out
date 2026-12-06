@@ -1,0 +1,217 @@
+=================================================================
+VALIDACION BLOQUE 2 — COMANDOS CLI EN MACOS 26.7.3 (25G342)
+Fecha UTC: 2026-12-06T17:07:05Z
+Host: Linux 3920ac4560c3 6.6.159+ #1 SMP Thu Oct 22 03:07:54 UTC 2026 x86_64 x86_64 x86_64 GNU/Linux
+=================================================================
+
+=== 1. COMPILACION Y PRUEBAS UNITARIAS ===
+-rwxr-xr-x 1 root root 10225512 Dec  6 17:07 tahoe-run
+27be016bcee006c220d6e2160bca99f1d2a572af468750b84a6bface151ee6ab  /content/work/tahoe-run/tahoe-run
+test spawn::tests::ruta_y_flags ... ok
+test spawn::tests::tipos_y_descriptores ... ok
+test stat_darwin::tests::layout_y_campos_reservados ... ok
+test stat_darwin::tests::statfs_reserva_campos_y_termina_nombres ... ok
+test sysctl::tests::parsers_proc_loadavg_swap_y_route ... ok
+test sysctl::tests::smbios_y_boot_session ... ok
+test sysctl::tests::recorrido_completo_de_mib_en_orden_estricto ... ok
+test candado::pruebas::exclusion_entre_hilos ... ok
+test candado::pruebas::cerrojo_esperar_hasta_despierta_inmediato_y_vence ... ok
+test candado::pruebas::espera_con_aviso_y_con_plazo ... ok
+test candado::pruebas::dueno_muerto_se_recupera ... ok
+test candado::pruebas::dueno_zombi_se_recupera ... ok
+
+test result: ok. 183 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.30s
+
+
+=== 2. IOSTAT -w 1 -c 4 (ESPACIADO REAL Y CPU SIN 0 0 0) ===
+[17:07:17.655]               disk0               disk2       cpu    load average
+[17:07:17.657]     KB/t  tps  MB/s     KB/t  tps  MB/s  us sy id   1m   5m   15m
+[17:07:17.658]     0.00    0  0.00     0.00    0  0.00   5  4 91  2.17 1.34 1.18
+[17:07:18.656]     0.00    0  0.00     0.00    0  0.00   0  1 99  2.17 1.34 1.18
+[17:07:19.657]     0.00    0  0.00     0.00    0  0.00   0  0 99  2.17 1.34 1.18
+[17:07:20.659]     0.00    0  0.00     0.00    0  0.00   0  0 99  2.17 1.34 1.18
+
+=== 3. TOP STANDALONE (MEM, #PORTS, %CPU, 0 SIN IMPLEMENTAR) ===
+Processes: 1 total, 1 running, 2 threads 
+2026/12/06 09:07:20
+Load Avg: 2.15, 1.35, 1.18 
+CPU usage: 0.0% user, 100.0% sys, 0.0% idle 
+SharedLibs: 0B resident, 0B data, 0B linkedit.
+MemRegions: 0 total, 0B resident, 0B private, 0B shared.
+PhysMem: 28G used (2801M wired, 0B compressor), 23G unused.
+VM: 6420M vsize, 5992M framework vsize, 0(0) swapins, 0(0) swapouts.
+Networks: packets: 0/0B in, 0/0B out.
+Disks: 0/0B read, 0/0B written.
+
+PID    COMMAND %CPU TIME     #TH #WQ #PORTS MEM PURG CMPRS PGRP PPID  STATE   BOOSTS %CPU_ME %CPU_OTHRS UID FAULTS COW MSGSENT MSGRECV SYSBSD SYSMACH CSW PAGEINS IDLEW POWER INSTRS CYCLES JETPRI USER #MREGS RPRVT VPRVT VSIZE KPRVT KSHRD
+77141  top     0.0  00:00.21 2/1 0   12     56M 0B   0B    1123 76512 running  0[0]  0.00000 0.00000    0   6490   0   0       0       0      0       0   0       0     0.0   0      0      0      root N/A    N/A   N/A   N/A   N/A   N/A  
+Processes: 1 total, 1 running, 2 threads 
+2026/12/06 09:07:21
+Load Avg: 2.15, 1.35, 1.18 
+CPU usage: 1.74% user, 1.74% sys, 96.50% idle 
+SharedLibs: 0B resident, 0B data, 0B linkedit.
+MemRegions: 0 total, 0B resident, 0B private, 0B shared.
+PhysMem: 28G used (2816M wired, 0B compressor), 23G unused.
+VM: 6420M vsize, 5992M framework vsize, 0(0) swapins, 0(0) swapouts.
+Networks: packets: 0/0B in, 0/0B out.
+Disks: 0/0B read, 0/0B written.
+
+PID    COMMAND %CPU TIME     #TH #WQ #PORTS MEM  PURG CMPRS PGRP PPID  STATE   BOOSTS %CPU_ME %CPU_OTHRS UID FAULTS COW MSGSENT MSGRECV SYSBSD SYSMACH CSW PAGEINS IDLEW POWER INSTRS CYCLES JETPRI USER #MREGS RPRVT VPRVT VSIZE KPRVT KSHRD
+77141  top     0.0  00:00.21 2/1 0   12     57M+ 0B   0B    1123 76512 running  0[0]  0.00000 0.00000    0   6551+  0   0       0       0      0       0   0       0     0.0   0      0      0      root N/A    N/A   N/A   N/A   N/A   N/A  
+--- sin implementar en top standalone ---
+(ninguno)
+
+=== 4. TOP CON LAUNCHD (MEM, #PORTS, %CPU, TIME, POWER) ===
+launchd arrancado (pid 77176 en Linux); esperando 12 s a los servicios...
+Processes: 87 total, 1 running, 86 sleeping, 1546 threads 
+2026/12/06 09:07:34
+Load Avg: 4.55, 1.89, 1.36 
+CPU usage: 10.28% user, 32.51% sys, 57.20% idle 
+SharedLibs: 0B resident, 0B data, 0B linkedit.
+MemRegions: 0 total, 0B resident, 0B private, 0B shared.
+PhysMem: 29G used (3179M wired, 0B compressor), 22G unused.
+VM: 568G vsize, 5992M framework vsize, 0(0) swapins, 0(0) swapouts.
+Networks: packets: 0/0B in, 0/0B out.
+Disks: 0/0B read, 0/0B written.
+
+PID   COMMAND          %CPU TIME     #TH #WQ #PORTS MEM  PURG CMPRS PGRP PPID STATE    BOOSTS %CPU_ME %CPU_OTHRS UID FAULTS COW MSGSENT MSGRECV SYSBSD SYSMACH CSW PAGEINS IDLEW POWER INSTRS CYCLES JETPRI USER       #MREGS RPRVT VPRVT VSIZE KPRVT KSHRD
+5110  top              0.0  00:00.30 1/1 0   9      57M  0B   0B    0    5109 running   0[0]  0.00000 0.00000    0   1715   0   0       0       0      0       0   0       0     0.0   0      0      0      root       N/A    N/A   N/A   N/A   N/A   N/A  
+5109  bash             0.0  00:00.00 1   0   6      16M  0B   0B    0    0    sleeping  0[0]  0.00000 0.00000    0   773    0   0       0       0      0       0   0       0     0.0   0      0      0      root       N/A    N/A   N/A   N/A   N/A   N/A  
+5071  SubmitDiagInfo   0.0  00:00.04 15  0   34     78M  0B   0B    5071 1    sleeping  0[0]  0.00000 0.00000    0   3336   0   0       0       0      0       0   0       0     0.0   0      0      0      root       N/A    N/A   N/A   N/A   N/A   N/A  
+5050  spindump         0.0  00:00.07 17  0   28     117M 0B   0B    5050 1    sleeping  0[0]  0.00000 0.00000    0   4110   0   0       0       0      0       0   3       0     0.0   0      0      0      root       N/A    N/A   N/A   N/A   N/A   N/A  
+4945  colorsyncd       0.0  00:00.03 9   0   25     64M  0B   0B    4945 1    sleeping  0[0]  0.00000 0.00000    0   3071   0   0       0       0      0       0   0       0     0.0   0      0      0      root       N/A    N/A   N/A   N/A   N/A   N/A  
+4918  colorsync.displa 0.0  00:00.05 13  0   32     61M  0B   0B    4918 1    sleeping  0[0]  0.00000 0.00000    0   3062   0   0       0       0      0       0   0       0     0.0   0      0      0      root       N/A    N/A   N/A   N/A   N/A   N/A  
+4813  ViewBridgeAuxili 0.0  00:00.07 24  0   51     126M 0B   0B    4813 1    sleeping  0[0]  0.00000 0.00000    0   4462   0   0       0       0      0       0   0       0     0.0   0      0      0      root       N/A    N/A   N/A   N/A   N/A   N/A  
+4541  apfsd            0.0  00:00.05 5   0   29     69M  0B   0B    4541 1    sleeping  0[0]  0.00000 0.00000    0   3141   0   0       0       0      0       0   0       0     0.0   0      0      0      root       N/A    N/A   N/A   N/A   N/A   N/A  
+4495  socketfilterfw   0.0  00:00.09 12  0   31     89M  0B   0B    4495 1    sleeping  0[0]  0.00000 0.00000    0   8026   0   0       0       0      0       0   0       0     0.0   0      0      0      root       N/A    N/A   N/A   N/A   N/A   N/A  
+4413  cupsd            0.0  00:00.08 10  0   33     70M  0B   0B    4413 1    sleeping  0[0]  0.00000 0.00000    0   3346   0   0       0       0      0       0   0       0     0.0   0      0      0      root       N/A    N/A   N/A   N/A   N/A   N/A  
+4184  distnoted        0.0  00:00.04 6   0   26     65M  0B   0B    4184 1    sleeping  0[0]  0.00000 0.00000    205 3177   0   0       0       0      0       0   0       0     0.0   0      0      0      _locationd N/A    N/A   N/A   N/A   N/A   N/A  
+3889  ManagedClient    0.0  00:00.10 9   0   26     130M 0B   0B    3889 1    sleeping  0[0]  0.00000 0.00000    0   4443   0   0       0       0      0       0   0       0     0.0   0      0      0      root       N/A    N/A   N/A   N/A   N/A   N/A  
+Processes: 92 total, 2 running, 90 sleeping, 1622 threads 
+2026/12/06 09:07:35
+Load Avg: 4.58, 1.95, 1.38 
+CPU usage: 22.70% user, 26.29% sys, 51.0% idle 
+SharedLibs: 0B resident, 0B data, 0B linkedit.
+MemRegions: 0 total, 0B resident, 0B private, 0B shared.
+PhysMem: 29G used (3213M wired, 0B compressor), 22G unused.
+VM: 600G vsize, 5992M framework vsize, 0(0) swapins, 0(0) swapouts.
+Networks: packets: 0/0B in, 0/0B out.
+Disks: 0/0B read, 0/0B written.
+
+PID   COMMAND          %CPU TIME     #TH  #WQ #PORTS MEM   PURG CMPRS PGRP PPID STATE    BOOSTS %CPU_ME %CPU_OTHRS UID FAULTS COW MSGSENT MSGRECV SYSBSD SYSMACH CSW PAGEINS IDLEW POWER INSTRS CYCLES JETPRI USER               #MREGS RPRVT VPRVT VSIZE KPRVT KSHRD
+1289  coreaudiod       79.2 00:01.12 52/1 0   76+    256M+ 0B   0B    1289 1    running   0[0]  0.00000 0.00000    202 10569+ 0   0       0       0      0       0   0       0     79.2  0      0      0      _coreaudiod        N/A    N/A   N/A   N/A   N/A   N/A  
+69    UserEventAgent   39.2 00:01.67 71   0   109-   203M- 0B   0B    69   1    sleeping  0[0]  0.00000 0.00000    0   19485+ 0   0       0       0      0       0   0       0     39.2  0      0      0      root               N/A    N/A   N/A   N/A   N/A   N/A  
+5110  top              36.2 00:00.78 1/1  0   12+    58M+  0B   0B    0    5109 running   0[0]  0.00000 0.00000    0   1997+  0   0       0       0      0       0   0       0     36.2  0      0      0      root               N/A    N/A   N/A   N/A   N/A   N/A  
+523   runningboardd    2.2  00:00.48 39   0   64-    98M-  0B   0B    523  1    sleeping  0[0]  0.00000 0.00000    0   5451+  0   0       0       0      0       0   0       0     2.2   0      0      0      root               N/A    N/A   N/A   N/A   N/A   N/A  
+230   airportd         2.2  00:00.55 83   0   105-   201M  0B   0B    230  1    sleeping  0[0]  0.00000 0.00000    0   7817+  0   0       0       0      0       0   0       0     2.2   0      0      0      root               N/A    N/A   N/A   N/A   N/A   N/A  
+123   dasd             2.2  00:05.28 45   0   65     192M+ 0B   0B    123  1    sleeping  0[0]  0.00000 0.00000    0   14578+ 0   0       0       0      0       0   0       0     2.2   0      0      0      root               N/A    N/A   N/A   N/A   N/A   N/A  
+139   com.apple.cmio.r 1.5  00:00.14 26   0   55+    212M+ 0B   0B    139  1    sleeping  0[0]  0.00000 0.00000    0   6163+  0   0       0       0      0       0   0       0     1.5   0      0      0      root               N/A    N/A   N/A   N/A   N/A   N/A  
+4495  socketfilterfw   0.7  00:00.10 12   0   31     89M   0B   0B    4495 1    sleeping  0[0]  0.00000 0.00000    0   8027+  0   0       0       0      0       0   0       0     0.7   0      0      0      root               N/A    N/A   N/A   N/A   N/A   N/A  
+2938  UVCAssistant     0.7  00:00.07 11   0   26     94M   0B   0B    2938 1    sleeping  0[0]  0.00000 0.00000    262 3694   0   0       0       0      0       0   0       0     0.7   0      0      0      _cmiodalassistants N/A    N/A   N/A   N/A   N/A   N/A  
+2901  softwareupdated  0.7  00:00.28 34   0   57     170M  0B   0B    2901 1    sleeping  0[0]  0.00000 0.00000    200 6364+  0   0       0       0      0       0   0       0     0.7   0      0      0      _softwareupdate    N/A    N/A   N/A   N/A   N/A   N/A  
+124   scsid            0.7  00:00.05 3    0   20     56M   0B   0B    124  1    sleeping  0[0]  0.00000 0.00000    0   2726+  0   0       0       0      0       0   1       0     0.7   0      0      0      root               N/A    N/A   N/A   N/A   N/A   N/A  
+80    configd          0.7  00:00.49 50   0   199+   118M+ 0B   0B    80   1    sleeping  0[0]  0.00000 0.00000    0   7221+  0   0       0       0      0       0   0       0     0.7   0      0      0      root               N/A    N/A   N/A   N/A   N/A   N/A  
+--- textutil con launchd ---
+textutil_rc=0 bytes=     528
+--- sin implementar relevantes en top launchd ---
+(ninguno)
+
+=== 5. COMANDOS CLI HISTORICOS Y TERMINAL (SCREEN, LOGIN, TEXTUTIL, PERL/KRB5/SNMP/JAVA, PBCOPY) ===
+Screen version 4.00.03 (FAU) 23-Oct-06
+screen -v rc=1
+Must be connected to a terminal.
+screen </dev/null rc=1
+login: login </dev/null rc=0
+textutil standalone rc=0 bytes=     532
+Usage: kgetcred [--cache=cache] [-c cache] [--out-cache=cache]
+   [--delegation-credential-cache=cache] [--canonicalize] [--forwardable]
+   [--no-transit-check] [--enctype=enctype] [-e enctype]
+kgetcred rc=0
+{"a":1}json_xs5.34 rc=0
+package-stash-conflicts rc=0
+unknown suboption to /usr/bin/net-snmp-create-v3-user: -h
+
+net-snmp-create-v3-user rc=0
+The operation couldn’t be completed. Unable to locate a Java Runtime.
+Please visit http://www.java.com for information on installing Java.
+java rc=1
+The operation couldn’t be completed. Unable to locate a Java Runtime.
+Please visit http://www.java.com for information on installing Java.
+javac rc=1
+pbcopy (sin Aqua pboard, Issue #14) rc=1
+pbpaste (sin Aqua pboard, Issue #14) rc=1
+--- screen -ls y login en PTY real ---
+PTY screen -ls rc=1: 'No Sockets found in /var/folders/zz/zyxvpxvq6csfxvn_n0000000000000/T/.screen.'
+PTY login rc=-15: 'login:'
+
+=== 6. BATERIA COMPLETA (tools/diag/bateria.sh, modo=completo) ===
+=== BATERÍA TAHOE (modo=completo, objetivo=/content/macos26-completo, reps=2) ===
+--- 1. Discos (discos.sh + diskutil_completo.sh) ---
+== diskutil list: salida 0
+VEREDICTO: correcto (discos anunciados y avisos idle enviados)
+=== DISKUTIL COMPLETO (completo=1, root=/content/macos26-completo) ===
+  [OK] diskutil list -> rc=0
+  [OK] diskutil list muestra disk0, disk1, disk1s1, disk2, disk2s1, disk1s2, disk1s3
+  [OK] diskutil apfs list -> rc=0
+  [OK] APFS Capacity Consumed sin ceros (3 volúmenes: 23979642880, 1112174592, 5790617600 B)
+  [OK] diskutil info / -> rc=0 (contiene disk1s1)
+  [OK] diskutil info /Volumes/Linux -> rc=0 (contiene /Volumes/Linux)
+  [OK] diskutil info /System/Volumes/Data -> rc=0 (contiene disk1s2)
+  [OK] diskutil info /System/Volumes/Preboot -> rc=0 (contiene disk1s3)
+  [OK] diskutil listFilesystems -> rc=0 (incluye APFS)
+  [OK] mount muestra /dev/disk2s1 en /Volumes/Linux (virtiofs)
+  [OK] df -h muestra /Volumes/Linux
+=== RESUMEN DISKUTIL COMPLETO: fallos=0 (salida: /root/.cache/tahoe-diag/diskutil_completo.out) ===
+--- 2. Puente IOKit Linux y /Volumes/Linux (iokit_linux.sh) ---
+=== IOKIT LINUX + RAÍZ UNIFICADA (/Volumes/Linux) ===
+  [OK] ioreg TahoeLinuxHostBridge activo con datos en vivo de Linux (modo ro)
+  [OK] ioreg AppleSmartBattery expone fuente de energía Linux
+  [OK] IOKit expone disco puente disk2 / disk2s1
+  [OK] ls /Volumes muestra Linux
+  [OK] lectura de /Volumes/Linux/etc/os-release funciona
+  [OK] cd /Volumes/Linux/etc && pwd -> /Volumes/Linux/etc (F_GETPATH)
+  [OK] protección ro devuelve EROFS tanto en rutas absolutas como relativas
+  [OK] modo --linux-rw escribe y lee archivos reales del anfitrión Linux
+  [OK] modo --sin-linux desactiva /Volumes/Linux y disk2 limpiamente
+=== RESUMEN IOKIT LINUX: fallos=0 (salidas en /root/.cache/tahoe-diag/iokit_linux_*.out) ===
+--- 3. Llaveros (llaveros.sh) ---
+create rc=0
+unlock_user rc=0
+add rc=0
+find rc=0 val=w
+Testing system unlock of /Library/Keychains/System.keychain
+(If you are prompted for a passphrase, cancel)
+System unlock is working
+systemkeychain rc=0
+unlock_sys rc=0
+add_sys rc=0
+find_sys rc=0 val=sysw
+Keychain "/Library/Keychains/System.keychain" lock-on-sleep timeout=300s
+info rc=0
+--- 4. Inventario con launchd (shell_survey.sh x2) ---
+recorrido 1: OK=78 NO_DISP=2 ERR=2 COLGADA=0 SEÑAL=0
+recorrido 2: OK=78 NO_DISP=2 ERR=2 COLGADA=0 SEÑAL=0
+--- 4b. Command Line Tools / xcode-select (clt.sh) ---
+  [OMITIDO] Command Line Tools no instaladas en /content/macos26-completo (instala con tools/instalar-clt.py)
+--- 5. Shell, PTY y señales externas ---
+shell: 23/24 aprobados; fallos: ['trap_cruzado(139)']
+senales_externas: rc=0 (3/3)
+pty: 4/4 modos
+--- 6. Memoria (WindowServer, t=60..120 s) ---
+t=105 pid=147884 (macOS 268) Pss 65 MB  VmSize: 9990 MB  RssAnon: 34 MB  RssShmem: 9 MB  
+t=110 pid=147884 (macOS 268) Pss 65 MB  VmSize: 9990 MB  RssAnon: 34 MB  RssShmem: 9 MB  
+t=115 pid=147884 (macOS 268) Pss 65 MB  VmSize: 9990 MB  RssAnon: 34 MB  RssShmem: 9 MB  
+t=120 pid=147884 (macOS 268) Pss 65 MB  VmSize: 9990 MB  RssAnon: 34 MB  RssShmem: 9 MB  
+== smaps entre t=60 y t=120
+Anonymous: 34.9 MB -> 34.9 MB (0.0 MB más), regiones 505 -> 504
+--- 8. Limpieza y verificación de /dev/shm ---
+Procesos tahoe-run: 0  PSS_total=0.0 MB  VmRSS_suma=0.0 MB  sesiones_activas=0
+/dev/shm activos:      0 archivos | real=    0.0 MB | aparente=     0.0 MB
+/dev/shm huérfanos:    0 archivos | real=    0.0 MB | aparente=     0.0 MB
+=== RESUMEN BATERÍA: fallos=0 (salidas en /root/.cache/tahoe-diag/bateria) ===
+
+=== 7. VERIFICACION DE FUGAS /dev/shm ===
+Procesos tahoe-run: 0  PSS_total=0.0 MB  VmRSS_suma=0.0 MB  sesiones_activas=0
+/dev/shm activos:      0 archivos | real=    0.0 MB | aparente=     0.0 MB
+/dev/shm huérfanos:    0 archivos | real=    0.0 MB | aparente=     0.0 MB
+FINAL_OK
