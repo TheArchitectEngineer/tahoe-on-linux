@@ -92,6 +92,19 @@ if [ -n "$TAHOE_METAL" ]; then
 	TAHOE_GPU_SOCK="${TAHOE_GPU_SOCK:-/dev/shm/tahoe-gpu-$(id -u).sock}"
 	OSK_ENV+=(TAHOE_GPU_SOCK="$TAHOE_GPU_SOCK")
 fi
+# Driver de audio HAL (tahoe-audio): carpeta del anfitrión con TahoeAudio.driver; con ella coreaudiod
+# ve el dispositivo «Tahoe Linux Audio» y envía PCM 48 kHz estéreo por TAHOE_AUDIO_SOCK al servidor
+# Linux (PipeWire/PulseAudio/ALSA o WAV).
+AUDIO_SRV=
+if [ -z "${TAHOE_AUDIO:-}" ] && [ -d "$TOOLS/../tahoe-audio/salida/TahoeAudio.driver" ]; then
+	TAHOE_AUDIO="$TOOLS/../tahoe-audio/salida"
+fi
+if [ -n "${TAHOE_AUDIO:-}" ] && [ "${TAHOE_AUDIO}" != 0 ]; then
+	OSK_ENV+=(TAHOE_AUDIO="$(readlink -f "$TAHOE_AUDIO")")
+	TAHOE_AUDIO_SOCK="${TAHOE_AUDIO_SOCK:-/dev/shm/tahoe-audio-$(id -u).sock}"
+	OSK_ENV+=(TAHOE_AUDIO_SOCK="$TAHOE_AUDIO_SOCK")
+	[ -n "${TAHOE_AUDIO_LOG:-}" ] && OSK_ENV+=(TAHOE_AUDIO_LOG="$TAHOE_AUDIO_LOG")
+fi
 MACOS_ENV=(PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/var/root USER=root LOGNAME=root SHELL=/bin/bash
 	TERM="${TERM:-xterm-256color}" LANG="${LANG:-es_ES.UTF-8}"
 	TAHOE_ROOT="$ROOT" TAHOE_CACHE_DIR="$CACHE" TAHOE_LOGFILE="$LOG" "${DEBUG_ENV[@]}" "${OSK_ENV[@]}")
@@ -128,6 +141,7 @@ stop_launchd() {
 	wait "$U" 2>/dev/null
 	[ -n "$VIEW" ] && kill "$VIEW" 2>/dev/null
 	[ -n "$GPU_SRV" ] && kill "$GPU_SRV" 2>/dev/null && rm -f "$TAHOE_GPU_SOCK"
+	[ -n "$AUDIO_SRV" ] && kill "$AUDIO_SRV" 2>/dev/null && wait "$AUDIO_SRV" 2>/dev/null && rm -f "$TAHOE_AUDIO_SOCK"
 	if [ -n "$REGION" ]; then                         # región de puertos, shm de servicios, memory_entry y vídeo de este arranque
 		local id=${REGION#/dev/shm/tahoe-ports-}
 		rm -f "$REGION" \
@@ -149,6 +163,15 @@ start_gpu_server() {
 	rm -f "$TAHOE_GPU_SOCK"
 	"$srv" servir "$TAHOE_GPU_SOCK" < /dev/null >> "$LOG.gpu" 2>&1 & GPU_SRV=$!
 }
+start_audio_server() {
+	[ -n "${TAHOE_AUDIO:-}" ] && [ "${TAHOE_AUDIO}" != 0 ] || return
+	[ -S "${TAHOE_AUDIO_SOCK:-}" ] && return
+	[ -f "$TOOLS/tahoe_audio_srv.py" ] || return
+	local extra=()
+	[ -n "${TAHOE_AUDIO_WAV:-}" ] && extra+=(--wav "$TAHOE_AUDIO_WAV" --stats)
+	[ -n "${TAHOE_AUDIO_BACKEND:-}" ] && extra+=(--backend "$TAHOE_AUDIO_BACKEND")
+	python3 "$TOOLS/tahoe_audio_srv.py" "$TAHOE_AUDIO_SOCK" "${extra[@]}" < /dev/null >> "$LOG.audio" 2>&1 & AUDIO_SRV=$!
+}
 # Elegir cómo aislar el espacio de PID/montaje: en Linux normal se usa userns + --mount-proc;
 # en contenedores con `/proc` enmascarado (p. ej. Colab) `--mount-proc` da EPERM pero
 # `unshare --pid --fork --mount` (con CAP_SYS_ADMIN) sí permite PID 1 y `mount_tmpfs`.
@@ -166,6 +189,7 @@ if [ -z "$L" ]; then
 		python3 "$TOOLS/sync_red_macos.py" "$ROOT" 2>/dev/null || true
 	fi
 	start_gpu_server
+	start_audio_server
 	rm -f /dev/shm/tahoe-guard-stop
 	"$TOOLS/mem_guard.sh" & GUARD=$!
 	setsid env -i "${MACOS_ENV[@]}" TAHOE_FD2LOG=1 \
@@ -196,6 +220,13 @@ if [ -n "$WITH_VIEW" ]; then
 fi
 
 T=$(ls /proc/$L/task | grep -vx "$L" | head -1)       # un hilo vivo: con el principal terminado, /proc/<pid>/ns no se abre
+# Registrar com.apple.pboard (portapapeles nativo para pbcopy/pbpaste) al arrancar launchd.
+if [ -n "$STARTED" ] && [ -n "$T" ] && [ -f "$ROOT/System/Library/LaunchAgents/com.apple.pboard.plist" ]; then
+	env -i "${MACOS_ENV[@]}" TAHOE_PORTS="$REGION" TAHOE_PORTS_OWNER="${REGION#/dev/shm/tahoe-ports-}" \
+		nsenter -t "$T" "${NSENTER_ARGS[@]}" \
+		"$RUN" "$DYLD_CACHE" "$ROOT/usr/lib/dyld" "$ROOT/bin/launchctl" \
+		bootstrap system /System/Library/LaunchAgents/com.apple.pboard.plist >/dev/null 2>&1 || true
+fi
 # TAHOE_TRACE_SHELL=1: traza completa de las llamadas al sistema solo de la shell y de lo que lance (no de todo el arranque)
 TRACE_ENV=(); [ -n "$TAHOE_TRACE_SHELL" ] && TRACE_ENV=(TAHOE_TRACE=1)
 nsenter --target "${T:-$L}" "${NSENTER_ARGS[@]}" -- \

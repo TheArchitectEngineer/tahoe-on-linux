@@ -1,0 +1,14 @@
+[package]
+name = "tahoe-audio"
+version = "0.1.0"
+edition = "2021"
+description = "Driver CoreAudio HAL (AudioServerPlugIn) de tahoe-run: envia audio PCM de macOS al anfitrion Linux (PipeWire/PulseAudio)"
+
+[lib]
+name = "tahoe_audio"
+crate-type = ["cdylib"]
+
+[profile.release]
+panic = "abort"
+opt-level = 2
+lto = true

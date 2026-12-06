@@ -15,7 +15,8 @@ use core::sync::atomic::{AtomicI8, AtomicU32, Ordering};
 
 use super::candado;
 use super::iokit::{
-    extract_right_disp, msg_texts_extraer, parsear_proc_maps_prot, parsear_proc_stat,
+    extract_right_disp, msg_texts_extraer, parsear_proc_maps_me, parsear_proc_maps_prot,
+    parsear_proc_stat,
     parsear_u64_auto, proc_kv_en_texto, thread_policy_defc, vm_copy_validar,
 };
 use super::iokit_ffi::{self, MachHdr, NDR_LE, reply_begin, reply_port};
@@ -98,6 +99,7 @@ extern "C" {
     fn mmap(addr: *mut u8, len: usize, prot: c_int, flags: c_int, fd: c_int, off: i64) -> *mut u8;
     fn munmap(addr: *mut c_void, len: usize) -> c_int;
     fn mprotect(addr: *mut c_void, len: usize, prot: c_int) -> c_int;
+    fn link(oldpath: *const c_char, newpath: *const c_char) -> c_int;
     fn malloc(size: usize) -> *mut c_void;
     fn free(p: *mut c_void);
     fn getenv(name: *const c_char) -> *const c_char;
@@ -121,6 +123,8 @@ extern "C" {
     fn port_send_got(port: u32);
     fn port_send_release(port: u32, delta: c_int);
     fn port_me_created(port: u32);
+    fn port_me_set_offset(port: u32, off: u64);
+    fn port_me_offset(port: u32) -> u64;
     fn port_me_hold(port: u32, pid: i32);
     fn port_destroy_receive(name: u32) -> c_int;
     fn port_send_timeout(dest: u32, msg: *const u8, size: u32, timeout_ms: c_int, notify: c_int) -> c_int;
@@ -416,6 +420,17 @@ fn tpol_put(port: u32, flavor: u32, vals: &[u32]) {
     tab[idx].v[..cnt].copy_from_slice(&vals[..cnt]);
 }
 
+fn tpol_clear(port: u32, flavor: u32) {
+    let mut tab = TPOL_LOCK.bloquear();
+    for e in tab.iter_mut() {
+        if e.port == port && e.flavor == flavor {
+            e.port = 0;
+            e.flavor = 0;
+            e.cnt = 0;
+        }
+    }
+}
+
 fn tpol_get(port: u32, flavor: u32, out: &mut [u32]) -> bool {
     let tab = TPOL_LOCK.bloquear();
     for e in tab.iter() {
@@ -446,6 +461,11 @@ fn mig_make_memory_entry(req: &MachHdr, m: &[u8], r: &mut [u8]) -> usize {
     if m.len() < 68 {
         return reply_begin(r, req, KERN_INVALID_ARG);
     }
+    let parent_entry = if m.len() >= 32 {
+        u32::from_le_bytes(m[28..32].try_into().unwrap())
+    } else {
+        0
+    };
     let size = u64::from_le_bytes(m[48..56].try_into().unwrap());
     let off = u64::from_le_bytes(m[56..64].try_into().unwrap());
     let perm = u32::from_le_bytes(m[64..68].try_into().unwrap());
@@ -455,53 +475,92 @@ fn mig_make_memory_entry(req: &MachHdr, m: &[u8], r: &mut [u8]) -> usize {
     let mut path = [0u8; 128];
     me_path(&mut path, port);
     let named_create = (perm & 0x20000) != 0;
-    // SAFETY: `path` termina en NUL.
-    let fd = unsafe {
-        open(path.as_ptr().cast(), O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0o600 as c_uint)
-    };
-    let mut ok = fd >= 0
-        && len != 0
-        && unsafe { ftruncate(fd, len as i64) == 0 }
-        && (off != 0 || named_create);
+
+    let mut aliased = false;
+    let mut base_off = 0u64;
+    let mut ok = false;
     let mut kr = KERN_INVALID_ARG;
-    if ok && !named_create {
-        // SAFETY: reserva búfer temporal para leer memoria invitada con `safe_read`.
-        let tmp = unsafe { malloc(len as usize).cast::<u8>() };
-        if tmp.is_null() {
-            ok = false;
-            kr = KERN_RES_SHORTAGE;
-        } else {
-            // SAFETY: `tmp` tiene `len` bytes escribibles; `safe_read` valida `off`.
-            let rd = unsafe { safe_read(off, tmp.cast(), len as usize) };
-            if rd != len as isize {
-                ok = false;
-            } else {
-                // SAFETY: escribe `len` bytes en el respaldo `/dev/shm`.
-                let wr = unsafe { pwrite(fd, tmp.cast(), len as usize, 0) };
-                if wr != len as isize {
-                    ok = false;
-                }
-            }
-            // SAFETY: libera `tmp`.
-            unsafe { free(tmp.cast()) };
-            if ok {
-                // SAFETY: sustituye el rango del creador por proyección compartida del respaldo.
-                let mm = unsafe {
-                    mmap(off as usize as *mut u8, len as usize, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, 0)
-                };
-                if mm == MAP_FAILED {
-                    ok = false;
-                }
+
+    // 1) Sub-entrada explícita de `parent_entry != 0` (enlace duro al respaldo del padre + desplazamiento).
+    if !named_create && parent_entry != 0 && len != 0 {
+        let mut ppath = [0u8; 128];
+        me_path(&mut ppath, parent_entry);
+        // SAFETY: `ppath` y `path` terminan en NUL; `link` comparte el mismo inodo en tmpfs.
+        if unsafe { link(ppath.as_ptr().cast(), path.as_ptr().cast()) == 0 } {
+            base_off = unsafe { port_me_offset(parent_entry) }.saturating_add(off & !(PAGE - 1));
+            aliased = true;
+            ok = true;
+        }
+    }
+
+    // 2) Sub-rango de un mapeo `MAP_SHARED` ya respaldado por `/dev/shm/tahoe-me-*`
+    //    (p. ej. CoreAudio crea una sub-entrada de anillo sobre un búfer ya compartido con el cliente):
+    //    enlaza el mismo inodo con el desplazamiento relativo sin desconectar las páginas del llamador.
+    if !aliased && !named_create && len != 0 && off != 0 && (off & (PAGE - 1)) == 0 {
+        let mut src_path = [0u8; 128];
+        if let Some(sub_off) = buscar_me_compartido(off, len, &mut src_path) {
+            // SAFETY: `src_path` y `path` terminan en NUL.
+            if unsafe { link(src_path.as_ptr().cast(), path.as_ptr().cast()) == 0 } {
+                base_off = sub_off;
+                aliased = true;
+                ok = true;
             }
         }
     }
-    if fd >= 0 {
-        // SAFETY: cierra `fd`.
-        unsafe { close(fd) };
+
+    if !aliased {
+        // SAFETY: `path` termina en NUL.
+        let fd = unsafe {
+            open(path.as_ptr().cast(), O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0o600 as c_uint)
+        };
+        ok = fd >= 0
+            && len != 0
+            && unsafe { ftruncate(fd, len as i64) == 0 }
+            && (off != 0 || named_create);
+        if ok && !named_create {
+            // SAFETY: reserva búfer temporal para leer memoria invitada con `safe_read`.
+            let tmp = unsafe { malloc(len as usize).cast::<u8>() };
+            if tmp.is_null() {
+                ok = false;
+                kr = KERN_RES_SHORTAGE;
+            } else {
+                // SAFETY: `tmp` tiene `len` bytes escribibles; `safe_read` valida `off`.
+                let rd = unsafe { safe_read(off, tmp.cast(), len as usize) };
+                if rd != len as isize {
+                    ok = false;
+                } else {
+                    // SAFETY: escribe `len` bytes en el respaldo `/dev/shm`.
+                    let wr = unsafe { pwrite(fd, tmp.cast(), len as usize, 0) };
+                    if wr != len as isize {
+                        ok = false;
+                    }
+                }
+                // SAFETY: libera `tmp`.
+                unsafe { free(tmp.cast()) };
+                if ok {
+                    // SAFETY: sustituye el rango del creador por proyección compartida del respaldo.
+                    let mm = unsafe {
+                        mmap(off as usize as *mut u8, len as usize, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, 0)
+                    };
+                    if mm == MAP_FAILED {
+                        ok = false;
+                    }
+                }
+            }
+        }
+        if fd >= 0 {
+            // SAFETY: cierra `fd`.
+            unsafe { close(fd) };
+        }
     }
     if ok {
-        // SAFETY: registra la entrada de memoria asociada a `port`.
-        unsafe { port_me_created(port) };
+        // SAFETY: registra la entrada de memoria asociada a `port` y su desplazamiento base.
+        unsafe {
+            port_me_created(port);
+            if base_off != 0 {
+                port_me_set_offset(port, base_off);
+            }
+        }
     } else {
         // SAFETY: limpia archivo residual y destruye el puerto no entregado.
         unsafe {
@@ -513,11 +572,12 @@ fn mig_make_memory_entry(req: &MachHdr, m: &[u8], r: &mut [u8]) -> usize {
         // SAFETY: formato literal.
         unsafe {
             logf_(
-                c"    MT pid=%d make_memory_entry tamaño=0x%lx dir=0x%lx permiso=0x%x -> puerto 0x%x %s\n".as_ptr(),
+                c"    MT pid=%d make_memory_entry tamaño=0x%lx dir=0x%lx permiso=0x%x base=0x%lx -> puerto 0x%x %s\n".as_ptr(),
                 pid_actual(),
                 size as c_ulong,
                 off as c_ulong,
                 perm,
+                base_off as c_ulong,
                 port,
                 if ok { c"ok".as_ptr() } else { c"FALLO".as_ptr() },
             );
@@ -553,11 +613,16 @@ fn mig_mach_vm_map(req: &MachHdr, m: &[u8], r: &mut [u8]) -> usize {
         && ttype == KO_TASK
         && tpid != pid_actual();
 
+    let total_moff = if objname != 0 {
+        moff.saturating_add(unsafe { port_me_offset(objname) })
+    } else {
+        moff
+    };
     if remote_other {
         let mut path = [0u8; 128];
         me_path(&mut path, objname);
         // SAFETY: reserva proyección remota para `tpid`.
-        addr = unsafe { rmap_add(tpid, path.as_ptr().cast(), moff, round_up(size), cur & 7, mask.wrapping_add(1)) };
+        addr = unsafe { rmap_add(tpid, path.as_ptr().cast(), total_moff, round_up(size), cur & 7, mask.wrapping_add(1)) };
         if addr == 0 {
             kr = KERN_NO_SPACE;
         } else {
@@ -583,7 +648,7 @@ fn mig_mach_vm_map(req: &MachHdr, m: &[u8], r: &mut [u8]) -> usize {
                     MAP_FIXED_NOREPLACE
                 };
             // SAFETY: proyección compartida del respaldo de la entrada de memoria.
-            let p = unsafe { mmap(hint, len, cur & 7, mflags, fd, moff as i64) };
+            let p = unsafe { mmap(hint, len, cur & 7, mflags, fd, total_moff as i64) };
             // SAFETY: cierra `fd`.
             unsafe { close(fd) };
             if p == MAP_FAILED {
@@ -648,11 +713,11 @@ fn mig_mach_vm_map(req: &MachHdr, m: &[u8], r: &mut [u8]) -> usize {
     n + 8
 }
 
-fn prot_of(addr: u64) -> c_int {
+fn leer_proc_self_maps() -> Option<(*mut u8, usize)> {
     // SAFETY: abre `/proc/self/maps`.
     let fd = unsafe { open(c"/proc/self/maps".as_ptr(), O_RDONLY | O_CLOEXEC) };
     if fd < 0 {
-        return -1;
+        return None;
     }
     let mut cap = 65536usize;
     // SAFETY: búfer temporal para leer `/proc/self/maps`.
@@ -660,7 +725,7 @@ fn prot_of(addr: u64) -> c_int {
     if p.is_null() {
         // SAFETY: cierra `fd`.
         unsafe { close(fd) };
-        return -1;
+        return None;
     }
     let mut len = 0usize;
     loop {
@@ -686,15 +751,42 @@ fn prot_of(addr: u64) -> c_int {
         }
         len += r as usize;
     }
-    // SAFETY: cierra `fd` y parsea los bytes leídos.
-    let prot = unsafe {
-        close(fd);
+    // SAFETY: cierra `fd`.
+    unsafe { close(fd) };
+    Some((p, len))
+}
+
+fn buscar_me_compartido(addr: u64, len: u64, out_path: &mut [u8; 128]) -> Option<u64> {
+    let (p, n) = leer_proc_self_maps()?;
+    // SAFETY: `p` tiene `n` bytes válidos leídos de `/proc/self/maps`.
+    let res = unsafe {
+        let s = slice::from_raw_parts(p, n);
+        let found = parsear_proc_maps_me(s, addr, len).and_then(|(path, off)| {
+            if path.len() < out_path.len() {
+                out_path[..path.len()].copy_from_slice(path);
+                out_path[path.len()] = 0;
+                Some(off)
+            } else {
+                None
+            }
+        });
+        free(p.cast());
+        found
+    };
+    res
+}
+
+fn prot_of(addr: u64) -> c_int {
+    let Some((p, len)) = leer_proc_self_maps() else {
+        return -1;
+    };
+    // SAFETY: `p` tiene `len` bytes válidos leídos de `/proc/self/maps`.
+    unsafe {
         let s = slice::from_raw_parts(p, len);
         let res = parsear_proc_maps_prot(s, addr);
         free(p.cast());
         res
-    };
-    prot
+    }
 }
 
 fn mig_mach_vm_remap(req: &MachHdr, m: &[u8], r: &mut [u8], is_new: bool) -> usize {
@@ -2592,6 +2684,10 @@ unsafe extern "C" fn mach_msg2(c: *mut Ctx) -> c_long {
                 for (i, slot) in vals.iter_mut().enumerate().take(take) {
                     *slot = u32::from_le_bytes(req[40 + i * 4..44 + i * 4].try_into().unwrap());
                 }
+                if flavor == 1 {
+                    // Volver a THREAD_STANDARD_POLICY desactiva tiempo real (`THREAD_TIME_CONSTRAINT_POLICY`).
+                    tpol_clear(h.remote, 2);
+                }
                 tpol_put(h.remote, flavor, &vals[..cnt]);
             }
             reply_begin(rep, &h, KERN_SUCCESS)
@@ -2608,7 +2704,19 @@ unsafe extern "C" fn mach_msg2(c: *mut Ctx) -> c_long {
                     reply_begin(rep, &h, KERN_INVALID_ARG)
                 } else {
                     let mut info = [0u32; TPOL_MAX];
-                    if gd == 0 && tpol_get(h.remote, flavor, &mut info[..outc as usize]) {
+                    if gd == 0 && flavor == 1 {
+                        // En XNU, todo hilo normal está en `THREAD_STANDARD_POLICY` (`gd = 0`)
+                        // salvo que tenga activo `THREAD_TIME_CONSTRAINT_POLICY` (2), en cuyo
+                        // caso `gd = 1` (así detecta CoreAudio si el hilo actual es RT/IO).
+                        let mut rt_tmp = [0u32; 4];
+                        if tpol_get(h.remote, 2, &mut rt_tmp) {
+                            gd = 1;
+                            info[0] = 1;
+                        } else {
+                            gd = 0;
+                            info[0] = 0;
+                        }
+                    } else if gd == 0 && tpol_get(h.remote, flavor, &mut info[..outc as usize]) {
                         gd = 0;
                     } else {
                         gd = 1;
@@ -3226,6 +3334,28 @@ unsafe extern "C" fn mach_msg2(c: *mut Ctx) -> c_long {
         }
         3405 => mig_task_info(&h, req, rep),
         415 => mig_host_get_exception_ports(&h, rep),
+        4900 => {
+            // mach_memory_entry_purgable_control (`osfmk/mach/memory_entry.defs`)
+            let n0 = reply_begin(rep, &h, KERN_SUCCESS);
+            rep[n0..n0 + 4].fill(0);
+            n0 + 4
+        }
+        4901 => {
+            // mach_memory_entry_access_tracking
+            let n0 = reply_begin(rep, &h, KERN_SUCCESS);
+            rep[n0..n0 + 12].fill(0);
+            n0 + 12
+        }
+        4902 => {
+            // mach_memory_entry_ownership (CoreAudio / AudioQueue transfiere propiedad de memoria compartida)
+            reply_begin(rep, &h, KERN_SUCCESS)
+        }
+        4903 => {
+            // mach_memory_entry_get_page_counts
+            let n0 = reply_begin(rep, &h, KERN_SUCCESS);
+            rep[n0..n0 + 24].fill(0);
+            n0 + 24
+        }
         _ => {
             if h.id >= 2800 && h.id < 2900 {
                 let mut handled = false;

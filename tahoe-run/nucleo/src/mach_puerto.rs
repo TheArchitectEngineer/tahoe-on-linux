@@ -13,6 +13,8 @@ pub struct Sport {
     pub cv: u32, pub ctx: u64, pub pdreq: u32, pub svc: u8,
     pub svc_ctx: u64, pub qlimit: u32, pub nsreq: u32, pub nsmscount: u32,
     pub hnext: i32, pub spn: u32, pub me: u8,
+    /// Desplazamiento base en páginas de 4 KiB dentro del respaldo `/dev/shm/tahoe-me-*` (24 bits = hasta 64 GiB).
+    pub me_pages_hi: u8, pub me_pages_lo: u16,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]

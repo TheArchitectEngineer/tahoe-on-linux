@@ -439,6 +439,43 @@ pub fn parsear_proc_maps_prot(buf: &[u8], addr: u64) -> i32 {
     -1
 }
 
+/// Busca en `/proc/self/maps` un mapeo `MAP_SHARED` existente respaldado por `/dev/shm/tahoe-me-*`
+/// (aún enlazado, sin sufijo ` (deleted)`) que cubra completamente `[addr, addr + len)`.
+/// Devuelve `(ruta_en_dev_shm, desplazamiento_en_archivo)` para crear una sub-entrada compartida
+/// (p. ej. búfer circular de CoreAudio) sin sustituir ni desconectar las páginas compartidas del llamador.
+pub fn parsear_proc_maps_me(buf: &[u8], addr: u64, len: u64) -> Option<(&[u8], u64)> {
+    let end = addr.checked_add(len)?;
+    if len == 0 {
+        return None;
+    }
+    for line in buf.split(|&b| b == b'\n') {
+        let Some(dash) = line.iter().position(|&b| b == b'-') else { continue };
+        let rest = &line[dash + 1..];
+        let Some(sp1) = rest.iter().position(|&b| b == b' ') else { continue };
+        let lo = parsear_hex_u64_estricto(&line[..dash])?;
+        let hi = parsear_hex_u64_estricto(&rest[..sp1])?;
+        if addr < lo || end > hi {
+            continue;
+        }
+        let after_hi = &rest[sp1 + 1..];
+        let Some(sp2) = after_hi.iter().position(|&b| b == b' ') else { continue };
+        let perms = &after_hi[..sp2];
+        if perms.len() < 4 || perms[3] != b's' {
+            continue;
+        }
+        let after_perms = &after_hi[sp2 + 1..];
+        let Some(sp3) = after_perms.iter().position(|&b| b == b' ') else { continue };
+        let file_off = parsear_hex_u64_estricto(&after_perms[..sp3])?;
+        let Some(slash) = after_perms[sp3..].iter().position(|&b| b == b'/') else { continue };
+        let path = &after_perms[sp3 + slash..];
+        if !path.starts_with(b"/dev/shm/tahoe-me-") || path.ends_with(b" (deleted)") {
+            continue;
+        }
+        return Some((path, file_off.checked_add(addr - lo)?));
+    }
+    None
+}
+
 fn parsear_hex_u64_estricto(s: &[u8]) -> Option<u64> {
     if s.is_empty() || s.len() > 16 {
         return None;
@@ -565,6 +602,19 @@ mod tests {
         assert_eq!(parsear_proc_maps_prot(maps, 0x401000), 5);
         assert_eq!(parsear_proc_maps_prot(maps, 0x7ff01000), 3);
         assert_eq!(parsear_proc_maps_prot(maps, 0x1000), -1);
+
+        let me_maps = concat!(
+            "78eea4a4d000-78eea4a5d000 rw-s 00000000 00:4a 100 /dev/shm/tahoe-me-abc-3315971\n",
+            "78eea5000000-78eea5010000 rw-s 00002000 00:4a 101 /dev/shm/tahoe-me-abc-9999 (deleted)\n",
+            "78eea6000000-78eea6010000 rw-p 00000000 00:4a 102 /dev/shm/tahoe-me-abc-8888\n",
+        ).as_bytes();
+        assert_eq!(
+            parsear_proc_maps_me(me_maps, 0x78eea4a55000, 0x1000),
+            Some((&b"/dev/shm/tahoe-me-abc-3315971"[..], 0x8000))
+        );
+        assert_eq!(parsear_proc_maps_me(me_maps, 0x78eea4a55000, 0x9000), None);
+        assert_eq!(parsear_proc_maps_me(me_maps, 0x78eea5001000, 0x1000), None);
+        assert_eq!(parsear_proc_maps_me(me_maps, 0x78eea6001000, 0x1000), None);
 
         assert_eq!(vm_copy_validar(0x1000, 0x1000, 0), Ok(false));
         assert_eq!(vm_copy_validar(0x1000, 0x1100, 0x200), Ok(true));

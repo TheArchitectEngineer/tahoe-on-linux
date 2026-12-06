@@ -6,7 +6,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use core::ffi::{CStr, c_char, c_int, c_long, c_uint, c_void};
-use core::sync::atomic::AtomicU32;
+use core::sync::atomic::{AtomicI32, AtomicPtr, AtomicU32, Ordering};
 use core::{mem, ptr};
 
 use super::candado::{ETIMEDOUT, avisar, esperar, reloj, soltar, sumar_ns, tomar};
@@ -23,23 +23,39 @@ const CLOCK_REALTIME: c_int = 0;
 const CLOCK_MONOTONIC: c_int = 1;
 const EINTR_LINUX: c_int = 4;
 const PSEM_MAX: usize = 256;
+const MAX_SEMS: usize = 4096;
+const ESRCH_LINUX: c_int = 3;
+
+const O_RDWR: c_int = 2;
+const O_CREAT_LINUX: c_int = 0x40;
+const O_CLOEXEC: c_int = 0x80000;
+const PROT_READ: c_int = 1;
+const PROT_WRITE: c_int = 2;
+const MAP_SHARED: c_int = 0x01;
+const MAP_PRIVATE: c_int = 0x02;
+const MAP_ANONYMOUS: c_int = 0x20;
+const MAP_FAILED: *mut u8 = usize::MAX as *mut u8;
 
 #[repr(C)]
 struct Sem {
-    name: u32,
-    state: Estado,
+    name: AtomicU32,
+    /// PID (Linux, mismo espacio de PID de la sesión) de la tarea creadora: en XNU los semáforos
+    /// pertenecen a la tarea y se destruyen al terminar ésta; aquí se recuperan las ranuras huérfanas.
+    owner: AtomicI32,
     lk: AtomicU32,
     cv: AtomicU32,
-    next: *mut Sem,
+    state: Estado,
 }
 
-/// Puntero a la cabeza de la lista enlazada de semáforos Mach activos.
-struct ListaSem(*mut Sem);
-// SAFETY: todo acceso a `ListaSem` está serializado por `TABLE_LOCK`; los nodos nunca se liberan
-// mientras pueda existir un hilo en `wait_sem` (misma política deliberada que `emu_sem.c`).
-unsafe impl Send for ListaSem {}
+#[repr(C)]
+struct ShmSemTable {
+    table_lk: AtomicU32,
+    hiwater: AtomicU32,
+    slots: [Sem; MAX_SEMS],
+}
 
-static TABLE_LOCK: Cerrojo<ListaSem> = Cerrojo::nuevo(ListaSem(ptr::null_mut()));
+static SHM_SEMS: AtomicPtr<ShmSemTable> = AtomicPtr::new(ptr::null_mut());
+static SHM_INIT_LK: Cerrojo<()> = Cerrojo::nuevo(());
 
 /// Tabla de semáforos POSIX con nombre (`sem_t*` de glibc); Darwin recibe `índice + 1`.
 struct TablaPsem([*mut c_void; PSEM_MAX]);
@@ -49,7 +65,13 @@ unsafe impl Send for TablaPsem {}
 static PSEM_LOCK: Cerrojo<TablaPsem> = Cerrojo::nuevo(TablaPsem([ptr::null_mut(); PSEM_MAX]));
 
 extern "C" {
-    fn calloc(nmemb: usize, size: usize) -> *mut c_void;
+    fn getenv(name: *const c_char) -> *const c_char;
+    fn getpid() -> c_int;
+    fn kill(pid: c_int, sig: c_int) -> c_int;
+    fn open(path: *const c_char, flags: c_int, ...) -> c_int;
+    fn ftruncate(fd: c_int, len: i64) -> c_int;
+    fn close(fd: c_int) -> c_int;
+    fn mmap(addr: *mut u8, len: usize, prot: c_int, flags: c_int, fd: c_int, off: i64) -> *mut u8;
     fn sem_open(name: *const c_char, oflag: c_int, ...) -> *mut c_void;
     fn sem_close(sem: *mut c_void) -> c_int;
     fn sem_unlink(name: *const c_char) -> c_int;
@@ -58,43 +80,149 @@ extern "C" {
     fn sem_post(sem: *mut c_void) -> c_int;
 }
 
-/// Crea un semáforo Mach con contador inicial `value` y devuelve su nombre de puerto (o 0 si falla).
+fn sem_table() -> *mut ShmSemTable {
+    let p = SHM_SEMS.load(Ordering::Acquire);
+    if !p.is_null() {
+        return p;
+    }
+    let _g = SHM_INIT_LK.bloquear();
+    let p2 = SHM_SEMS.load(Ordering::Relaxed);
+    if !p2.is_null() {
+        return p2;
+    }
+    let sz = mem::size_of::<ShmSemTable>();
+    // SAFETY: consulta `TAHOE_PORTS_OWNER` para compartir semáforos Mach entre procesos de la
+    // misma sesión `launchd` en `/dev/shm/tahoe.<owner>.sem` (limpiado automáticamente al cerrar).
+    let mapped = unsafe {
+        let owner_p = getenv(c"TAHOE_PORTS_OWNER".as_ptr());
+        let owner = if owner_p.is_null() {
+            b"" as &[u8]
+        } else {
+            CStr::from_ptr(owner_p).to_bytes()
+        };
+        if !owner.is_empty() && owner.len() < 64 {
+            let mut path = [0u8; 128];
+            let pref = b"/dev/shm/tahoe.";
+            let suf = b".sem";
+            let mut n = 0usize;
+            path[n..n + pref.len()].copy_from_slice(pref);
+            n += pref.len();
+            path[n..n + owner.len()].copy_from_slice(owner);
+            n += owner.len();
+            path[n..n + suf.len()].copy_from_slice(suf);
+            n += suf.len();
+            path[n] = 0;
+            let fd = open(path.as_ptr().cast(), O_RDWR | O_CREAT_LINUX | O_CLOEXEC, 0o600 as c_uint);
+            if fd >= 0 {
+                let _ = ftruncate(fd, sz as i64);
+                let m = mmap(ptr::null_mut(), sz, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+                let _ = close(fd);
+                m
+            } else {
+                MAP_FAILED
+            }
+        } else {
+            mmap(ptr::null_mut(), sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)
+        }
+    };
+    if mapped == MAP_FAILED || mapped.is_null() {
+        return ptr::null_mut();
+    }
+    let tab = mapped.cast::<ShmSemTable>();
+    SHM_SEMS.store(tab, Ordering::Release);
+    tab
+}
+
+/// Crea un semáforo Mach compartido con contador inicial `value` y devuelve su nombre de puerto.
 // SAFETY: símbolo único que coincide con `uint32_t sem_create(int)` en `tahoe.h`.
 #[unsafe(no_mangle)]
 pub extern "C" fn sem_create(value: c_int) -> u32 {
     if value < 0 {
         return 0;
     }
-    // SAFETY: reservamos un `Sem` inicializado a cero (`lk = 0`, `cv = 0`, `next = null`).
-    let s = unsafe { calloc(1, mem::size_of::<Sem>()) }.cast::<Sem>();
-    if s.is_null() {
+    let tab = sem_table();
+    if tab.is_null() {
         return 0;
     }
-    // SAFETY: `alloc_port` asigna un identificador único de puerto.
+    // SAFETY: `alloc_port` asigna un identificador de puerto globalmente único en la sesión.
     let name = unsafe { alloc_port() };
-    // SAFETY: `s` es un nodo recién reservado que todavía no está publicado.
+    // SAFETY: `tab` apunta a `ShmSemTable` válido y `table_lk` serializa altas/bajas entre procesos.
     unsafe {
-        (*s).state = Estado::new(value);
-        (*s).name = name;
-    }
-    let mut head = TABLE_LOCK.bloquear();
-    // SAFETY: bajo `TABLE_LOCK`, enlazamos `s` al frente de la lista.
-    unsafe {
-        (*s).next = head.0;
-        head.0 = s;
+        let _ = tomar(&(*tab).table_lk);
+        let mut slot: Option<usize> = None;
+        for i in 0..MAX_SEMS {
+            if (*tab).slots[i].name.load(Ordering::Relaxed) == 0 {
+                slot = Some(i);
+                break;
+            }
+        }
+        if slot.is_none() {
+            slot = recuperar_huerfanos_locked(tab);
+        }
+        let Some(idx) = slot else {
+            soltar(&(*tab).table_lk);
+            return 0;
+        };
+        let s = &mut (*tab).slots[idx];
+        s.lk.store(0, Ordering::Relaxed);
+        s.cv.store(0, Ordering::Relaxed);
+        s.state = Estado::new(value);
+        s.owner.store(getpid(), Ordering::Relaxed);
+        s.name.store(name, Ordering::Release);
+        let hw = (*tab).hiwater.load(Ordering::Relaxed);
+        if (idx as u32) + 1 > hw {
+            (*tab).hiwater.store((idx as u32) + 1, Ordering::Release);
+        }
+        soltar(&(*tab).table_lk);
     }
     name
 }
 
-fn find_sem(name: u32) -> *mut Sem {
-    let head = TABLE_LOCK.bloquear();
-    let mut s = head.0;
-    while !s.is_null() {
-        // SAFETY: los nodos de `SEMS` permanecen asignados durante la vida del proceso.
-        if unsafe { (*s).name } == name {
-            return s;
+/// Libera las ranuras cuyos procesos creadores ya no existen (como XNU al terminar la tarea:
+/// despierta a quien espere con `KERN_TERMINATED`) y devuelve la primera libre.
+/// Requiere `table_lk` tomado.
+unsafe fn recuperar_huerfanos_locked(tab: *mut ShmSemTable) -> Option<usize> {
+    let mut first = None;
+    for i in 0..MAX_SEMS {
+        // SAFETY: `i < MAX_SEMS` y `table_lk` está tomado por el llamador.
+        let s = unsafe { &mut (*tab).slots[i] };
+        let owner = s.owner.load(Ordering::Relaxed);
+        if owner <= 0 || s.name.load(Ordering::Relaxed) == 0 {
+            continue;
         }
-        s = unsafe { (*s).next };
+        // SAFETY: `kill(pid, 0)` solo comprueba existencia; errno es por hilo.
+        let muerto = unsafe { kill(owner, 0) != 0 && *__errno_location() == ESRCH_LINUX };
+        if !muerto {
+            continue;
+        }
+        s.name.store(0, Ordering::Release);
+        let _ = tomar(&s.lk);
+        s.state = s.state.destroy().state;
+        avisar(&s.cv);
+        soltar(&s.lk);
+        if first.is_none() {
+            first = Some(i);
+        }
+    }
+    first
+}
+
+fn find_sem(name: u32) -> *mut Sem {
+    if name == 0 {
+        return ptr::null_mut();
+    }
+    let tab = sem_table();
+    if tab.is_null() {
+        return ptr::null_mut();
+    }
+    // SAFETY: `tab` permanece mapeada toda la vida del proceso; lectura atómica de `name`.
+    unsafe {
+        let hw = ((*tab).hiwater.load(Ordering::Acquire) as usize).min(MAX_SEMS);
+        for i in 0..hw {
+            if (*tab).slots[i].name.load(Ordering::Acquire) == name {
+                return ptr::addr_of_mut!((*tab).slots[i]);
+            }
+        }
     }
     ptr::null_mut()
 }
@@ -103,35 +231,30 @@ fn find_sem(name: u32) -> *mut Sem {
 // SAFETY: símbolo único que coincide con `int machsem_destroy(uint32_t)` en `tahoe.h`.
 #[unsafe(no_mangle)]
 pub extern "C" fn machsem_destroy(name: u32) -> c_int {
-    let s = {
-        let mut head = TABLE_LOCK.bloquear();
-        let mut prev: *mut Sem = ptr::null_mut();
-        let mut cur = head.0;
-        while !cur.is_null() {
-            // SAFETY: recorrido bajo `TABLE_LOCK` sobre nodos válidos.
-            if unsafe { (*cur).name } == name {
-                let next = unsafe { (*cur).next };
-                if prev.is_null() {
-                    head.0 = next;
-                } else {
-                    unsafe { (*prev).next = next };
-                }
-                break;
-            }
-            prev = cur;
-            cur = unsafe { (*cur).next };
-        }
-        cur
-    };
-    if s.is_null() {
+    let tab = sem_table();
+    if tab.is_null() || name == 0 {
         return BAD_ARG;
     }
-    // SAFETY: `s` sigue vivo y serializamos su estado con `(*s).lk`.
+    // SAFETY: `tab` es válida y `table_lk` serializa destrucción entre procesos.
     unsafe {
-        let _ = tomar(&(*s).lk);
-        (*s).state = (*s).state.destroy().state;
-        avisar(&(*s).cv);
-        soltar(&(*s).lk);
+        let _ = tomar(&(*tab).table_lk);
+        let hw = ((*tab).hiwater.load(Ordering::Acquire) as usize).min(MAX_SEMS);
+        let mut found: *mut Sem = ptr::null_mut();
+        for i in 0..hw {
+            if (*tab).slots[i].name.load(Ordering::Relaxed) == name {
+                found = ptr::addr_of_mut!((*tab).slots[i]);
+                (*tab).slots[i].name.store(0, Ordering::Release);
+                break;
+            }
+        }
+        soltar(&(*tab).table_lk);
+        if found.is_null() {
+            return BAD_ARG;
+        }
+        let _ = tomar(&(*found).lk);
+        (*found).state = (*found).state.destroy().state;
+        avisar(&(*found).cv);
+        soltar(&(*found).lk);
     }
     OK
 }

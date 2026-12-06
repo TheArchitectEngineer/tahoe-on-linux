@@ -13,6 +13,11 @@ Lista de trabajo del macOS 26 completo sobre tahoe-run, en orden de prioridad. S
 
 
 ## Hecho recientemente
+- **Cierre al 100 % de la shell de macOS 26 (4 flecos finales, Issue `#16`, validado en Colab en macOS 26.7.3 `25G342`):**
+  - **Audio real CoreAudio → Linux (`tahoe-audio/` + `tools/tahoe_audio_srv.py`):** driver CoreAudio HAL `AudioServerPlugIn` 100 % Rust `no_std` (`TahoeAudio.driver`, compilado en Linux sin Xcode/SDK con `tahoe-audio/libSystem.tbd`), overlay `TAHOE_AUDIO` + entrada sintética `/Library/Audio/Plug-Ins/HAL/TahoeAudio.driver` en `fs.rs`/`fs_ffi.rs`, servidor Linux con autodetección `pw-cat` (PipeWire) → `pacat` (PulseAudio) → `aplay` (ALSA) y modo `--wav --stats`. Correcciones XNU necesarias: MIG `4900..=4903` (`memory_entry.defs`), `vm_alloc(size == 0)` (`KERN_SUCCESS`), `thread_policy_get`/`set` (`THREAD_STANDARD_POLICY` vs `THREAD_TIME_CONSTRAINT_POLICY` para `IsIOThread`), semáforos Mach compartidos entre procesos en `/dev/shm/tahoe.<owner>.sem` con recuperación de ranuras huérfanas al morir la tarea (`sem_ffi.rs`), y alias de sub-entradas compartidas `mach_make_memory_entry_64` mediante enlaces duros tmpfs + desplazamiento de páginas en `Sport` (`mach_puerto.rs`, `iokit.rs`, `port_ffi.rs`, `mach_ffi.rs`). `system_profiler SPAudioDataType` muestra **Tahoe Linux Audio** (`Default Output Device: Yes`, `48000 Hz`, 2 canales); `afplay Glass.aiff` + `Ping.aiff` (`rc=0`) producen audio PCM real no silencioso (`221 760` tramas, `123 435` no silenciosas, `peak=0.2965`, `rms=0.0190`).
+  - **Portapapeles nativo (`pbcopy` / `pbpaste`):** `tools/macos-shell.sh --launchd` registra automáticamente `/System/Library/LaunchAgents/com.apple.pboard.plist` con `launchctl bootstrap system`; verificado en vivo con ASCII y UTF-8 (`LiMac 26 portapapeles OK ñáéíóú`, `rc=0`).
+  - **Trampas anidadas POSIX (`trap_cruzado`):** añadidos `trap_cruzado_zsh` y `trap_cruzado_dash` a `tools/probar-shell.py` y `tools/diag/bateria.sh` (`25/26 aprobados`: `/bin/zsh` y `/bin/dash` devuelven `OK(n=11)`, `rc=0`; solo `/bin/bash` mantiene el bug upstream documentado de Apple Bash 3.2.57).
+  - **Utilidades CLI de nicho y syscalls BSD extra:** verificadas en vivo con `rc=0` y 0 caídas `zprint`, `vpnd -h`, `snmptrapd -h`, `kextutil -h`, `kmutil --help` y `kill.d -h` (`necp_open`/`necp_session_*` ya activos en `net_ffi.rs`); añadidas `bsd 65 msync`, `bsd 218 openat_dprotected_np` y `bsd 485 guarded_write_np`. Batería completa `bateria.sh` (`modo=completo`): `fallos=0`, `shell_survey.sh` `78/82 OK` (`0` colgadas, `0` señales en 2/2 pasadas), `WindowServer` `35.1 → 35.1 MB` y `0` fugas en `/dev/shm` ([`validacion_shell_100.out`](../tools/colab/logs/validacion_shell_100.out)).
 - **Comandos CLI puntuales (`top`, `iostat`, `screen`, `login`, `textutil`, Perl/Kerberos/Java) validados en Colab en macOS 26.7.3 (`25G342`):**
   - `top`: implementado MIG `3235` (`mach_port_space_basic_info` con conteo real de puertos por PID), MIG `3421` (`task_policy_get`), `task_info` sabores `7` y `21`, corregido `phys_footprint` en `TASK_VM_INFO` (`+144`) y `bsd_proc_info` `call == 9` (`PROC_INFO_CALL_PIDRUSAGE` con `bufsz == 0` y tamaños XNU `V0..V6`), y corregida la contabilidad por hilo en `thread_info` (`/proc/<htid>/task/<htid>/stat`) y `TASK_BASIC_INFO` (hilos terminados): `MEM`, `#PORTS`, `%CPU`, `TIME` y `POWER` reales con `0` basura y `0` avisos `sin implementar`.
   - `iostat`: eliminada la notificación Mach inicial espuria (`id=53`) en `IOServiceAddMatchingNotification`, corrigiendo el despertar prematuro de `CFRunLoopRunInMode` a los 0,5 ms; `iostat -w 1 -c 4` espacia las 4 muestras exactamente cada `1,000 s` sin líneas `0 0 0`.
@@ -127,8 +132,7 @@ Lista de trabajo del macOS 26 completo sobre tahoe-run, en orden de prioridad. S
    - Queda por optimizar, si hiciera falta en discos lentos: `say -v ?` en el primer minuto tras arrancar (espera a `coreaudiod`/`lsd`) y el tiempo de arranque inicial de `logd` (`firehose_send_register`) y servicios secundarios (`cryptexd`, `diskmanagementstartup`, `triald_system`, `cloudd`).
 2. **Caídas**:
    - `shortcuts`: ya no se cae; ahora dice «Couldn’t communicate with a helper application».
-   - Resueltos y verificados sin caídas en macOS 26.7.3: `screen`, `login`, `kgetcred`, `json_xs5.34`, `net-snmp-create-v3-user`, `package-stash-conflicts`, `java`, `javac`.
-   - Pendientes de revisar solo herramientas de núcleo/red heredadas: `kextutil`, `vpnd`, `snmptrapd`, `kill.d`.
+   - Resueltos y verificados sin caídas en macOS 26.7.3: `screen`, `login`, `kgetcred`, `json_xs5.34`, `net-snmp-create-v3-user`, `package-stash-conflicts`, `java`, `javac`, `zprint`, `vpnd -h`, `snmptrapd -h`, `kextutil -h`, `kmutil --help`, `kill.d -h`.
 3. **Repetir el inventario completo** (`tools/inventario_total.sh`, 1167 programas) con todo lo arreglado
    (antes: 615 responden, 190 fallos del emulador).
 4. **Pantalla**: que WindowServer dibuje y se vea el escritorio (o el Asistente, si se deshace la preconfiguración);
@@ -177,16 +181,12 @@ Lista de trabajo del macOS 26 completo sobre tahoe-run, en orden de prioridad. S
       Es el camino que usa macOS en los Intel y deja componer a WindowServer con el compositor Metal.
    5. **Metal 2 completo**: lo que quede (argument buffers, samplers constantes de 64 bits, offsets de buffer sin
       alinear, cull mode dinámico, profundidad/estarcido, MSAA...), y pruebas con apps.
-6. **Sesión gráfica**: con ella, `screencapture`, `osascript` y `pbcopy`/`pbpaste` (hoy `pbcopy`/`pbpaste` salen limpiamente con `rc=1` sin caerse por faltar el agente `pboard` de sesión Aqua).
+6. **Sesión gráfica**: con ella, `screencapture` y automatización UI de `osascript` (`pbcopy`/`pbpaste` ya funcionan de serie bajo `tools/macos-shell.sh --launchd` mediante auto-bootstrap de `com.apple.pboard.plist`).
 7. **Servicios secundarios que aún se relanzan**: mobileassetd, softwareupdate, cryptexd, diskmanagementstartup, triald_system, cupsd (los `.plist` de `/Library/Preferences` ya se guardan completos tras implementar `fcntl F_PREALLOCATE`).
-8. **Sonido** dentro de macOS (teclado y ratón ya funcionan, ver «Hecho recientemente»). coreaudiod ya arranca y `say`
-   termina, pero no hay tarjeta de sonido: hace falta un dispositivo de audio que macOS vea como propio y que mande el
-   sonido a PipeWire/PulseAudio del PC (para oír un vídeo, `say`...).
+8. **Sonido (salida resuelta, Issue `#16`)**: `tahoe-audio` (`TahoeAudio.driver`) + `tools/tahoe_audio_srv.py` ya entregan audio real de `coreaudiod` (`afplay`, AudioQueue, etc.) a PipeWire/PulseAudio/ALSA/WAV en Linux (48 kHz estéreo Float32). Opcional a futuro: entrada de micrófono (`SCOPE_INPUT`).
 9. **Detalles**:
-    - `top` (`MEM`, `#PORTS`, `%CPU`, `TIME`, `POWER`) e `iostat` (espaciado real y CPU sin `0 0 0`): resueltos y validados en macOS 26.7.3.
-    - `necp_open` (red).
-    - `zprint`: pide las zonas del núcleo de XNU, que no existen en Linux (probablemente se queda así).
-10. **Baja prioridad**: `kmutil` y lo relacionado con kexts (`java`/`javac` ya responden correctamente con «Unable to locate a Java Runtime.» sin caerse).
+    - `top` (`MEM`, `#PORTS`, `%CPU`, `TIME`, `POWER`), `iostat`, `necp_open`, `zprint` y utilidades CLI heredadas (`vpnd`, `snmptrapd`, `kextutil`, `kmutil`, `kill.d`): resueltos y validados en macOS 26.7.3.
+10. **Baja prioridad**: soporte de carga real de kexts (no aplicable en Linux) y puente opcional de portapapeles bidireccional hacia Wayland/X11.
 11. **PR #9** (orden de la pausa y lo que venga después): fusionar en `main` cuando se quiera.
 12. **Para lo último** (funciona, son detalles):
     - `diskutil apfs list`: los volúmenes Data y Preboot dicen 0 B consumidos (comparten el disco de Linux).

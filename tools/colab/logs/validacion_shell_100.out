@@ -1,0 +1,111 @@
+=== VALIDACIÓN SHELL 100% (4 FLECOS + BATERÍA COMPLETA) ===
+Sun Dec  6 06:59:28 PM UTC 2026
+=== 0. COMPILACIÓN ===
+-rwxr-xr-x 1 root root 10379976 Dec  6 18:59 tahoe-run
+    Finished `release` profile [optimized] target(s) in 0.01s
+listo: /content/work/tahoe-audio/salida
+-rwxr-xr-x 1 root root 27520 Dec  6 18:59 tahoe-audio/salida/TahoeAudio.driver/Contents/MacOS/TahoeAudio
+test result: ok. 183 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.30s
+=== 1. FLECOS 1-4 ===
+launchd arrancado (pid 518844 en Linux); esperando 10 s a los servicios...
+--- FLECO 1: trap_cruzado ---
+  /bin/zsh -> rc=0 out=[OK(n=11)]
+  /bin/dash -> rc=0 out=[OK(n=11)]
+  /bin/bash -> rc=139 out=[]
+--- FLECO 2: pbcopy / pbpaste ---
+  pbcopy rc=0 | pbpaste rc=0 | got=[LiMac 26 portapapeles OK ñáéíóú]
+--- FLECO 3: CoreAudio + TahoeAudio.driver ---
+        Tahoe Linux Audio:
+          Default Output Device: Yes
+          Default System Output Device: Yes
+          Manufacturer: LiMac
+          Output Channels: 2
+          Current SampleRate: 48000
+          Transport: Virtual
+  afplay Glass.aiff rc=0
+  afplay Ping.aiff rc=0
+--- FLECO 4: utilidades CLI de nicho ---
+  zprint rc=0
+  vpnd -h rc=0
+  snmptrapd -h rc=0
+  kextutil -h rc=0
+  kmutil --help rc=0
+  kill.d -h rc=0
+FLECOS_RC=0
+--- audio WAV capturado ---
+TAHOE_AUDIO_STATS frames=221760 nonzero_frames=123435 peak=0.2965 rms=0.0190
+WAV: 48000Hz 2ch frames=221760 (4.62s) nz_samples=195373/443520 peak=0.2965 rms=0.0190
+WAV_RC=0
+--- abortos de libdispatch / semáforos en el arranque ---
+abortos_semaforo=0
+=== 2. BATERÍA COMPLETA ===
+=== BATERÍA TAHOE (modo=completo, objetivo=/content/macos26-completo, reps=2) ===
+--- 1. Discos (discos.sh + diskutil_completo.sh) ---
+== diskutil list: salida 0
+VEREDICTO: correcto (discos anunciados y avisos idle enviados)
+=== DISKUTIL COMPLETO (completo=1, root=/content/macos26-completo) ===
+  [OK] diskutil list -> rc=0
+  [OK] diskutil list muestra disk0, disk1, disk1s1, disk2, disk2s1, disk1s2, disk1s3
+  [OK] diskutil apfs list -> rc=0
+  [OK] APFS Capacity Consumed sin ceros (3 volúmenes: 24398524416, 1112170496, 5790617600 B)
+  [OK] diskutil info / -> rc=0 (contiene disk1s1)
+  [OK] diskutil info /Volumes/Linux -> rc=0 (contiene /Volumes/Linux)
+  [OK] diskutil info /System/Volumes/Data -> rc=0 (contiene disk1s2)
+  [OK] diskutil info /System/Volumes/Preboot -> rc=0 (contiene disk1s3)
+  [OK] diskutil listFilesystems -> rc=0 (incluye APFS)
+  [OK] mount muestra /dev/disk2s1 en /Volumes/Linux (virtiofs)
+  [OK] df -h muestra /Volumes/Linux
+=== RESUMEN DISKUTIL COMPLETO: fallos=0 (salida: /root/.cache/tahoe-diag/diskutil_completo.out) ===
+--- 2. Puente IOKit Linux y /Volumes/Linux (iokit_linux.sh) ---
+=== IOKIT LINUX + RAÍZ UNIFICADA (/Volumes/Linux) ===
+  [OK] ioreg TahoeLinuxHostBridge activo con datos en vivo de Linux (modo ro)
+  [OK] ioreg AppleSmartBattery expone fuente de energía Linux
+  [OK] IOKit expone disco puente disk2 / disk2s1
+  [OK] ls /Volumes muestra Linux
+  [OK] lectura de /Volumes/Linux/etc/os-release funciona
+  [OK] cd /Volumes/Linux/etc && pwd -> /Volumes/Linux/etc (F_GETPATH)
+  [OK] protección ro devuelve EROFS tanto en rutas absolutas como relativas
+  [OK] modo --linux-rw escribe y lee archivos reales del anfitrión Linux
+  [OK] modo --sin-linux desactiva /Volumes/Linux y disk2 limpiamente
+=== RESUMEN IOKIT LINUX: fallos=0 (salidas en /root/.cache/tahoe-diag/iokit_linux_*.out) ===
+--- 3. Llaveros (llaveros.sh) ---
+create rc=0
+unlock_user rc=0
+add rc=0
+find rc=0 val=w
+Testing system unlock of /Library/Keychains/System.keychain
+(If you are prompted for a passphrase, cancel)
+System unlock is working
+systemkeychain rc=0
+unlock_sys rc=0
+add_sys rc=0
+find_sys rc=0 val=sysw
+Keychain "/Library/Keychains/System.keychain" lock-on-sleep timeout=300s
+info rc=0
+--- 4. Inventario con launchd (shell_survey.sh x2) ---
+recorrido 1: OK=78 NO_DISP=2 ERR=2 COLGADA=0 SEÑAL=0
+recorrido 2: OK=78 NO_DISP=2 ERR=2 COLGADA=0 SEÑAL=0
+--- 4b. Command Line Tools / xcode-select (clt.sh) ---
+  [OMITIDO] Command Line Tools no instaladas en /content/macos26-completo (instala con tools/instalar-clt.py)
+--- 5. Shell, PTY y señales externas ---
+shell: 25/26 aprobados; fallos: ['trap_cruzado(139)']
+senales_externas: rc=0 (3/3)
+pty: 4/4 modos
+--- 6. Memoria (WindowServer, t=60..120 s) ---
+t=105 pid=593589 (macOS 278) Pss 66 MB  VmSize: 10051 MB  RssAnon: 35 MB  RssShmem: 9 MB  
+t=110 pid=593589 (macOS 278) Pss 66 MB  VmSize: 10051 MB  RssAnon: 35 MB  RssShmem: 9 MB  
+t=115 pid=593589 (macOS 278) Pss 66 MB  VmSize: 10051 MB  RssAnon: 35 MB  RssShmem: 9 MB  
+t=120 pid=593589 (macOS 278) Pss 66 MB  VmSize: 10051 MB  RssAnon: 35 MB  RssShmem: 9 MB  
+== smaps entre t=60 y t=120
+Anonymous: 35.1 MB -> 35.1 MB (0.0 MB más), regiones 506 -> 506
+--- 8. Limpieza y verificación de /dev/shm ---
+Procesos tahoe-run: 0  PSS_total=0.0 MB  VmRSS_suma=0.0 MB  sesiones_activas=0
+/dev/shm activos:      0 archivos | real=    0.0 MB | aparente=     0.0 MB
+/dev/shm huérfanos:    0 archivos | real=    0.0 MB | aparente=     0.0 MB
+=== RESUMEN BATERÍA: fallos=0 (salidas en /root/.cache/tahoe-diag/bateria) ===
+BAT_RC=0
+=== 3. /dev/shm FINAL ===
+Procesos tahoe-run: 0  PSS_total=0.0 MB  VmRSS_suma=0.0 MB  sesiones_activas=0
+/dev/shm activos:      0 archivos | real=    0.0 MB | aparente=     0.0 MB
+/dev/shm huérfanos:    0 archivos | real=    0.0 MB | aparente=     0.0 MB
+RESUMEN_FINAL: FLECOS_RC=0 WAV_RC=0 BAT_RC=0 SHM_RC=0

@@ -24,6 +24,8 @@ pub const ROOT_VOLUME_MINOR: u32 = 3; // disk1s1
 pub const LINUX_DISK_MINOR: u32 = 7; // disk2s1
 
 pub const METAL_GUEST: &[u8] = b"/System/Library/Extensions/TahoeMetal.bundle";
+pub const AUDIO_GUEST: &[u8] = b"/Library/Audio/Plug-Ins/HAL/TahoeAudio.driver";
+pub const AUDIO_DATA_GUEST: &[u8] = b"/System/Volumes/Data/Library/Audio/Plug-Ins/HAL/TahoeAudio.driver";
 pub const LINUX_MOUNT_GUEST: &[u8] = b"/Volumes/Linux";
 
 /// Modo de exposición de la raíz de Linux dentro de macOS (`/Volumes/Linux`).
@@ -270,6 +272,35 @@ pub fn sufijo_metal_anfitrion<'a>(host: &'a [u8], dir: &[u8]) -> Option<&'a [u8]
     }
     let rest = host.strip_prefix(dir)?;
     let rest = rest.strip_prefix(b"/TahoeMetal.bundle")?;
+    if rest.is_empty() || rest[0] == b'/' {
+        Some(rest)
+    } else {
+        None
+    }
+}
+
+/// Comprueba prefijo insensible a mayúsculas `/Library/Audio/Plug-Ins/HAL/TahoeAudio.driver[/...]`
+/// o su forma bajo el firmlink `/System/Volumes/Data/Library/Audio/Plug-Ins/HAL/TahoeAudio.driver[/...]`.
+pub fn sufijo_audio_invitado(guest: &[u8]) -> Option<&[u8]> {
+    for pref in [AUDIO_GUEST, AUDIO_DATA_GUEST] {
+        let n = pref.len();
+        if guest.len() >= n && guest[..n].eq_ignore_ascii_case(pref) {
+            if guest.len() == n || guest[n] == b'/' {
+                return Some(&guest[n..]);
+            }
+        }
+    }
+    None
+}
+
+/// Inverso de `sufijo_audio_invitado`: si `host` está dentro de `<dir>/TahoeAudio.driver[/...]`,
+/// devuelve el sufijo tras `TahoeAudio.driver`.
+pub fn sufijo_audio_anfitrion<'a>(host: &'a [u8], dir: &[u8]) -> Option<&'a [u8]> {
+    if dir.is_empty() {
+        return None;
+    }
+    let rest = host.strip_prefix(dir)?;
+    let rest = rest.strip_prefix(b"/TahoeAudio.driver")?;
     if rest.is_empty() || rest[0] == b'/' {
         Some(rest)
     } else {
@@ -1308,6 +1339,19 @@ mod tests {
         assert_eq!(
             sufijo_metal_anfitrion(b"/opt/m/TahoeMetal.bundle/a", b"/opt/m"),
             Some(b"/a".as_slice())
+        );
+        assert_eq!(
+            sufijo_audio_invitado(b"/library/audio/plug-ins/hal/tahoeaudio.driver/Contents/Info.plist"),
+            Some(b"/Contents/Info.plist".as_slice())
+        );
+        assert_eq!(
+            sufijo_audio_invitado(b"/System/Volumes/Data/Library/Audio/Plug-Ins/HAL/TahoeAudio.driver"),
+            Some(b"".as_slice())
+        );
+        assert_eq!(sufijo_audio_invitado(b"/Library/Audio/Plug-Ins/HAL/TahoeAudio.driver2"), None);
+        assert_eq!(
+            sufijo_audio_anfitrion(b"/opt/a/TahoeAudio.driver/Contents/MacOS/TahoeAudio", b"/opt/a"),
+            Some(b"/Contents/MacOS/TahoeAudio".as_slice())
         );
     }
 

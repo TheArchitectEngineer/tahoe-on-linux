@@ -2753,6 +2753,47 @@ unsafe extern "C" fn bsd_open(c: *mut Ctx) -> c_long {
     }
 }
 
+unsafe extern "C" fn bsd_guarded_write(c: *mut Ctx) -> c_long {
+    // SAFETY: `write` valida en el kernel la dirección del búfer del invitado.
+    unsafe {
+        let r = write(
+            (*c).a[0] as c_int,
+            (*c).a[2] as usize as *const u8,
+            (*c).a[3] as usize,
+        );
+        if r < 0 {
+            -c_long::from(darwin_errno(host_errno()))
+        } else {
+            r as c_long
+        }
+    }
+}
+
+unsafe extern "C" fn bsd_msync(c: *mut Ctx) -> c_long {
+    const SYS_MSYNC: c_long = 26;
+    // SAFETY: traduce flags Darwin (`MS_ASYNC=0x1`, `MS_INVALIDATE=0x2`, `MS_SYNC=0x10`) a Linux
+    // (`MS_ASYNC=1`, `MS_INVALIDATE=2`, `MS_SYNC=4`) y delega en `SYS_msync`.
+    unsafe {
+        let df = (*c).a[2] as c_int;
+        let mut lf: c_int = 0;
+        if (df & 0x01) != 0 {
+            lf |= 1;
+        }
+        if (df & 0x02) != 0 {
+            lf |= 2;
+        }
+        if (df & 0x10) != 0 {
+            lf |= 4;
+        }
+        let r = syscall(SYS_MSYNC, (*c).a[0], (*c).a[1], lf as c_long);
+        if r < 0 {
+            -c_long::from(darwin_errno(host_errno()))
+        } else {
+            0
+        }
+    }
+}
+
 unsafe extern "C" fn bsd_guarded_pwrite(c: *mut Ctx) -> c_long {
     // SAFETY: `pwrite` valida en el kernel la dirección del búfer del invitado.
     unsafe {
@@ -3416,7 +3457,11 @@ fn vm_alloc(addr_ptr: u64, mut size: u64, flags: c_int, mask: u64, prot: c_int) 
         }
         let want = u64::from_ne_bytes(want_bytes);
         if size == 0 {
-            return KERN_INVALID_ARGUMENT;
+            return if safe_write64(addr_ptr, 0) {
+                KERN_SUCCESS
+            } else {
+                KERN_INVALID_ADDRESS
+            };
         }
         size = round_up(size);
         let p = if (flags & VM_FLAGS_ANYWHERE) != 0 {
@@ -3657,6 +3702,7 @@ fn init_base_tables() {
         (48, bsd_sigprocmask),
         (49, bsd_getlogin),
         (55, bsd_reboot),
+        (65, bsd_msync),
         (216, bsd_open_dprotected),
         (294, bsd_shared_region_check_np),
         (327, bsd_issetugid),
@@ -3666,6 +3712,7 @@ fn init_base_tables() {
         (442, bsd_guarded_close),
         (454, bsd_system_override),
         (483, bsd_csrctl),
+        (485, bsd_guarded_write),
         (486, bsd_guarded_pwrite),
         (494, bsd_enotsup),
         (500, bsd_getentropy),

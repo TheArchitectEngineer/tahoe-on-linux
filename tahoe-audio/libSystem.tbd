@@ -1,0 +1,26 @@
+--- !tapi-tbd
+tbd-version: 4
+targets: [ x86_64-macos ]
+install-name: '/usr/lib/libSystem.B.dylib'
+current-version: 1
+exports:
+  - targets: [ x86_64-macos ]
+    symbols: [
+      'dyld_stub_binder',
+      '___bzero',
+      '_close',
+      '_connect',
+      '_dlsym',
+      '_fcntl',
+      '_getenv',
+      '_mach_absolute_time',
+      '_mach_timebase_info',
+      '_memcpy',
+      '_memmove',
+      '_memset',
+      '_open',
+      '_send',
+      '_socket',
+      '_write'
+    ]
+...

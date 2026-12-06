@@ -311,6 +311,35 @@ Colab CPU x86_64 con RAM ampliada (~50 GiB), Linux `6.6.159+`, `rustc 1.100.1`, 
 
 El registro está en [validacion_cli_comandos.out](../tools/colab/logs/validacion_cli_comandos.out).
 
+## Cierre al 100 % de la shell: audio real CoreAudio (`tahoe-audio`), `pbcopy`/`pbpaste`, `trap_cruzado` (`zsh`/`dash`) y utilidades CLI en macOS 26.7.3 (`25G342`)
+
+Colab CPU x86_64 con RAM ampliada (~50 GiB), Linux `6.6.159+`, `rustc 1.100.1`, Clang 18.1.3, sobre macOS 26.7.3 (`25G342`) completo en overlay nativo `/content/macos26-completo`. `tahoe-audio/empaquetar.sh` compiló `TahoeAudio.driver` (`27 520` bytes, 100 % Rust `no_std`, sin Xcode ni SDK de Apple) en `0,25 s` y `cargo test --lib` pasó **183/183** pruebas unitarias en `0,30 s`.
+
+### Cambios incluidos
+
+- **Audio real CoreAudio → PipeWire/PulseAudio/ALSA/WAV (`tahoe-audio/`, `tools/tahoe_audio_srv.py`, `fs.rs`, `fs_ffi.rs`, `proc_ffi.rs`, `main_ffi.rs`, `mach_ffi.rs`, `mach_puerto.rs`, `iokit.rs`, `port_ffi.rs`, `sem_ffi.rs`):**
+  - Driver CoreAudio HAL `AudioServerPlugIn` (`TahoeAudio.driver`) que expone **Tahoe Linux Audio** (48 kHz estéreo `Float32`, volumen y silencio) y envía cada ciclo `DoIOOperation(WriteMix)` por socket Unix a `tools/tahoe_audio_srv.py` (`pw-cat` → `pacat` → `aplay` o `--wav --stats`).
+  - Overlay `TAHOE_AUDIO` + entrada sintética `/Library/Audio/Plug-Ins/HAL/TahoeAudio.driver` sin modificar la imagen de macOS, activado automáticamente en `tools/macos-shell.sh --launchd`.
+  - Correcciones XNU críticas en el emulador: MIG `4900..=4903` (`memory_entry.defs`), `vm_alloc(size == 0)` (`KERN_SUCCESS`), `thread_policy_get`/`set` (`THREAD_STANDARD_POLICY` vs `THREAD_TIME_CONSTRAINT_POLICY` para `CoreAudio::IsIOThread`), semáforos Mach compartidos entre procesos en `/dev/shm/tahoe.<owner>.sem` (capacidad `4096` con recuperación automática de ranuras de tareas muertas), y alias de sub-entradas en `mach_make_memory_entry_64` mediante enlaces duros tmpfs + desplazamiento de página en `Sport` (mantiene `size_of::<Sport>() == 208` bytes), evitando desconectar las páginas compartidas del búfer circular de `coreaudiod`.
+- **Portapapeles nativo (`tools/macos-shell.sh`):** auto-bootstrap de `/System/Library/LaunchAgents/com.apple.pboard.plist` al arrancar `launchd`.
+- **Trampas anidadas (`tools/probar-shell.py`, `tools/diag/bateria.sh`):** añadidos `trap_cruzado_zsh` y `trap_cruzado_dash` para verificar que las máscaras POSIX pasan en `/bin/zsh` y `/bin/dash`, dejando aislado el bug upstream de Apple Bash 3.2.57 (`trap_cruzado(139)`).
+- **Syscalls BSD extra (`main_ffi.rs`, `fs_ffi.rs`):** `bsd 65 msync`, `bsd 218 openat_dprotected_np` y `bsd 485 guarded_write_np`.
+
+### Resultados medidos
+
+- **Fleco 1 (`trap_cruzado`):** `/bin/zsh` → `rc=0 out=[OK(n=11)]`, `/bin/dash` → `rc=0 out=[OK(n=11)]`, `/bin/bash` → `rc=139` (bug upstream documentado de Bash 3.2.57).
+- **Fleco 2 (`pbcopy` / `pbpaste`):** `pbcopy rc=0 | pbpaste rc=0 | got=[LiMac 26 portapapeles OK ñáéíóú]`.
+- **Fleco 3 (Audio CoreAudio real):** `system_profiler SPAudioDataType` muestra `Tahoe Linux Audio` (`Default Output Device: Yes`, `Default System Output Device: Yes`, `Manufacturer: LiMac`, `Output Channels: 2`, `Current SampleRate: 48000`, `Transport: Virtual`); `afplay -v 1.0 /System/Library/Sounds/Glass.aiff` (`rc=0`) y `afplay -v 1.0 /System/Library/Sounds/Ping.aiff` (`rc=0`) capturados en WAV real de **48 000 Hz 2 ch (`4,62 s`, `221 760` tramas, `123 435` tramas no silenciosas, `peak=0.2965`, `rms=0.0190`)**, con `WAV_RC=0` y `abortos_semaforo=0`.
+- **Fleco 4 (Utilidades CLI de nicho):** `zprint`, `vpnd -h`, `snmptrapd -h`, `kextutil -h`, `kmutil --help` y `kill.d -h`, todos **`rc=0`** (`FLECOS_RC=0`).
+- **`bateria.sh` completo (`modo=completo`, `OMITIR_CARGO=1`, `REPETICIONES=2`, `MEM_T1=60`, `MEM_T2=120`):** **`fallos=0`** (`BAT_RC=0`):
+  - `discos.sh`: `VEREDICTO: correcto`; `diskutil_completo.sh`: **11/11**; `iokit_linux.sh`: **9/9**; `llaveros.sh`: OK (`System unlock is working`).
+  - `shell_survey.sh` (82 órdenes x2): `recorrido 1: OK=78 NO_DISP=2 ERR=2 COLGADA=0 SEÑAL=0`, `recorrido 2: OK=78 NO_DISP=2 ERR=2 COLGADA=0 SEÑAL=0`.
+  - Shell **25/26** (`trap_cruzado_zsh` y `trap_cruzado_dash` aprobados; único fallo conocido `trap_cruzado(139)`), señales externas 3/3, PTY 4/4.
+  - `WindowServer`: `Anonymous 35.1 → 35.1 MB` (`0.0 MB más`, regiones `506 → 506`, `Pss 66 MB`).
+  - `/dev/shm`: **0 procesos, 0 archivos activos, 0 huérfanos** (`SHM_RC=0`).
+
+El registro literal está en [validacion_shell_100.out](../tools/colab/logs/validacion_shell_100.out).
+
 ## Pendiente
 
 Determinar por qué el estado de los discos anunciado a `diskutil` varía entre arranques consecutivos y diagnosticar el bloqueo intermitente de llaveros. La comparación A/B no reproduce una regresión exclusiva del commit de JXA, pero tampoco permite dar la batería de Recovery por estable.

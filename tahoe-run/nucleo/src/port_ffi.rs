@@ -1813,12 +1813,48 @@ pub extern "C" fn port_me_created(port: u32) {
     // SAFETY: `shm->lk` está tomado.
     unsafe {
         if let Some(idx) = find_locked(s, port) {
-            addr_of_mut!((*sport_ptr(s, idx)).me).write(1);
+            let sp = sport_ptr(s, idx);
+            addr_of_mut!((*sp).me).write(1);
+            addr_of_mut!((*sp).me_pages_hi).write(0);
+            addr_of_mut!((*sp).me_pages_lo).write(0);
             mer_add_locked(s, port, pid_actual(), 1, &mut notas);
         }
     }
     unlock(s);
     notas.vaciar();
+}
+
+#[no_mangle]
+pub extern "C" fn port_me_set_offset(port: u32, off: u64) {
+    let pages = (off >> 12).min(0x00ff_ffff) as u32;
+    let s = lock();
+    // SAFETY: `shm->lk` está tomado.
+    unsafe {
+        if let Some(idx) = find_locked(s, port) {
+            let sp = sport_ptr(s, idx);
+            addr_of_mut!((*sp).me_pages_lo).write((pages & 0xffff) as u16);
+            addr_of_mut!((*sp).me_pages_hi).write(((pages >> 16) & 0xff) as u8);
+        }
+    }
+    unlock(s);
+}
+
+#[no_mangle]
+pub extern "C" fn port_me_offset(port: u32) -> u64 {
+    let s = lock();
+    // SAFETY: `shm->lk` está tomado.
+    let off = unsafe {
+        find_locked(s, port)
+            .map(|idx| {
+                let sp = sport_ptr(s, idx);
+                let lo = u64::from(addr_of!((*sp).me_pages_lo).read());
+                let hi = u64::from(addr_of!((*sp).me_pages_hi).read());
+                ((hi << 16) | lo) << 12
+            })
+            .unwrap_or(0)
+    };
+    unlock(s);
+    off
 }
 
 #[no_mangle]
@@ -2156,7 +2192,12 @@ unsafe fn destroy_locked(s: *mut Shm, idx: usize, notas: &mut NotaCola) {
             }
         }
         // SAFETY: `idx < MAXPORTS`.
-        unsafe { addr_of_mut!((*sport_ptr(s, idx)).me).write(0) };
+        unsafe {
+            let sp = sport_ptr(s, idx);
+            addr_of_mut!((*sp).me).write(0);
+            addr_of_mut!((*sp).me_pages_hi).write(0);
+            addr_of_mut!((*sp).me_pages_lo).write(0);
+        }
     }
 
     // Solo los conjuntos de puertos (`is_set != 0`) pueden figurar en `sets[]` de otros puertos.

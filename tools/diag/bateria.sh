@@ -166,9 +166,10 @@ res = json.load(open(sys.argv[1]))
 ok = sum(1 for r in res if r["aprobado"])
 fail = [f"{r['caso']}({r['retorno']})" for r in res if not r["aprobado"]]
 print(f"shell: {ok}/{len(res)} aprobados; fallos: {fail}")
-# Único fallo conocido documentado: trap_cruzado(139) en Apple Bash 3.2.57.
+# Único fallo conocido documentado: trap_cruzado(139) en Apple Bash 3.2.57
+# (trap_cruzado_zsh y trap_cruzado_dash validan que las máscaras POSIX pasan en /bin/zsh y /bin/dash).
 unexpected = [f for f in fail if f != "trap_cruzado(139)"]
-sys.exit(1 if unexpected or ok < 23 else 0)
+sys.exit(1 if unexpected or ok < 25 else 0)
 PY
 )"
 SH_RC=$?

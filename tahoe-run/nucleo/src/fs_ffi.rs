@@ -18,7 +18,7 @@ use super::candado::{Timespec, soltar, tomar};
 use super::errno::a_darwin;
 use super::fs::{
     A_CMN_FULLPATH, A_CMN_PARENTID, A_CMN_PAROBJID, AMFI_SYSCALL_CHECK_DYLD_POLICY_SELF,
-    AttrObjetoMeta, AttrVolumenMeta, EMU_DISK_MAJOR, EMU_DISKS, FID_N, FirmlinkTabla,
+    AUDIO_GUEST, AttrObjetoMeta, AttrVolumenMeta, EMU_DISK_MAJOR, EMU_DISKS, FID_N, FirmlinkTabla,
     KNOWN_BULK_COMMON, KNOWN_BULK_FILE, KNOWN_VOL_ATTRS, KNOWN_VOL_COMMON, LINUX_DISK_MINOR,
     LINUX_MOUNT_GUEST, LinuxRootMode, METAL_GUEST, MNT_DONTBROWSE, MNT_DOVOLFS, MNT_JOURNALED,
     MNT_LOCAL, MNT_MULTILABEL, MNT_NODEV, MNT_NOSUID, MNT_RDONLY, MNT_ROOTFS, MNT_UPDATE,
@@ -27,7 +27,8 @@ use super::fs::{
     flock_tipo_a_darwin, flock_tipo_a_linux, indice_sysvol_en_host, linux_major, linux_makedev,
     linux_minor, lseek_whence_a_linux, mmap_flags_a_linux, mwl_resolver_entrada, pack_entry,
     pack_volumen, parsear_dev_ttys, parsear_linea_mountinfo_tmpfs, parsear_linux_root_mode,
-    sufijo_linux_invitado, sufijo_metal_anfitrion, sufijo_metal_invitado,
+    sufijo_audio_anfitrion, sufijo_audio_invitado, sufijo_linux_invitado, sufijo_metal_anfitrion,
+    sufijo_metal_invitado,
 };
 use super::fs2::tahoe_resolve_skip as resolve_skip;
 use super::iokit_linux::{parsear_volsize_texto, repartir_espacio_apfs};
@@ -565,6 +566,13 @@ struct CacheVols {
     metal_dir: *const c_char,
     metal_dev_known: bool,
     metal_dev: u64,
+    audio_dir_known: bool,
+    audio_dir: *const c_char,
+    audio_dev_known: bool,
+    audio_dev: u64,
+    audio_hal_known: bool,
+    audio_hal_dev: u64,
+    audio_hal_ino: u64,
     linux_mode_known: bool,
     linux_mode: LinuxRootMode,
     volumes_known: bool,
@@ -585,6 +593,13 @@ static VOLS: Cerrojo<CacheVols> = Cerrojo::nuevo(CacheVols {
     metal_dir: ptr::null(),
     metal_dev_known: false,
     metal_dev: u64::MAX,
+    audio_dir_known: false,
+    audio_dir: ptr::null(),
+    audio_dev_known: false,
+    audio_dev: u64::MAX,
+    audio_hal_known: false,
+    audio_hal_dev: u64::MAX,
+    audio_hal_ino: 0,
     linux_mode_known: false,
     linux_mode: LinuxRootMode::Ro,
     volumes_known: false,
@@ -773,6 +788,102 @@ fn resolver_rel_volumes_linux(dfd: c_int, rel: &[u8], out: &mut [u8]) -> Option<
     }
     let suf = if rel.len() == 5 { b"/" } else { &rel[5..] };
     Some(escribir_cstr(out, &[suf]))
+}
+
+fn audio_dir_cached() -> *const c_char {
+    let mut st = VOLS.bloquear();
+    if !st.audio_dir_known {
+        st.audio_dir_known = true;
+        // SAFETY: literal C estático NUL-terminado.
+        let d = unsafe { getenv(c"TAHOE_AUDIO".as_ptr()) };
+        if !d.is_null() {
+            // SAFETY: `d` es una cadena C válida del entorno.
+            if !unsafe { CStr::from_ptr(d) }.to_bytes().is_empty() {
+                st.audio_dir = d;
+            }
+        }
+    }
+    st.audio_dir
+}
+
+fn audio_overlay_dev() -> u64 {
+    let mut st = VOLS.bloquear();
+    if !st.audio_dev_known {
+        st.audio_dev_known = true;
+        st.audio_dev = u64::MAX;
+        // SAFETY: literal C estático NUL-terminado.
+        let d = unsafe { getenv(c"TAHOE_AUDIO".as_ptr()) };
+        let mut s = linux_stat_zero();
+        if !d.is_null() && sys_stat(d, &mut s) == 0 {
+            st.audio_dev = s.st_dev;
+        }
+    }
+    st.audio_dev
+}
+
+fn audio_hal_dir_id() -> Option<(u64, u64)> {
+    let mut st = VOLS.bloquear();
+    if !st.audio_hal_known {
+        let rb = root_bytes();
+        if !rb.is_empty() {
+            st.audio_hal_known = true;
+            for sub in [
+                b"/Library/Audio/Plug-Ins/HAL".as_slice(),
+                b"/System/Volumes/Data/Library/Audio/Plug-Ins/HAL".as_slice(),
+            ] {
+                let mut vp = [0u8; 4200];
+                escribir_cstr(&mut vp, &[rb, sub]);
+                let mut s = linux_stat_zero();
+                if sys_stat(vp.as_ptr().cast(), &mut s) == 0 {
+                    st.audio_hal_dev = s.st_dev;
+                    st.audio_hal_ino = s.st_ino;
+                    break;
+                }
+            }
+        }
+    }
+    if st.audio_hal_ino != 0 {
+        Some((st.audio_hal_dev, st.audio_hal_ino))
+    } else {
+        None
+    }
+}
+
+fn dfd_es_audio_hal(dfd: c_int) -> bool {
+    if audio_dir_cached().is_null() {
+        return false;
+    }
+    let Some((ad, ai)) = audio_hal_dir_id() else {
+        return false;
+    };
+    let mut ds = linux_stat_zero();
+    let ok = if dfd == AT_FDCWD {
+        sys_stat(c".".as_ptr(), &mut ds) == 0
+    } else if dfd >= 0 {
+        sys_fstat(dfd, &mut ds) == 0
+    } else {
+        false
+    };
+    ok && ds.st_dev == ad && ds.st_ino == ai
+}
+
+/// Resuelve rutas relativas `TahoeAudio.driver[/...]` cuando `dfd` o `cwd` es `/Library/Audio/Plug-Ins/HAL`.
+fn resolver_rel_audio(dfd: c_int, rel: &[u8], out: &mut [u8]) -> Option<usize> {
+    const NM: &[u8] = b"TahoeAudio.driver";
+    if rel.len() < NM.len() || !rel[..NM.len()].eq_ignore_ascii_case(NM) {
+        return None;
+    }
+    if rel.len() > NM.len() && rel[NM.len()] != b'/' {
+        return None;
+    }
+    let dir = audio_dir_cached();
+    if dir.is_null() || !dfd_es_audio_hal(dfd) {
+        return None;
+    }
+    // SAFETY: `dir` es cadena C válida del entorno.
+    let db = unsafe { CStr::from_ptr(dir) }.to_bytes();
+    let suf = &rel[NM.len()..];
+    Some(escribir_cstr(out, &[db, b"/TahoeAudio.driver", suf]))
 }
 
 fn sumar_dir_acotado(dir_c: &[u8], depth: usize, rem: &mut usize) -> u64 {
@@ -1101,22 +1212,34 @@ pub unsafe extern "C" fn tahoe_metal_path(guest: *const c_char, out: *mut c_char
     if guest.is_null() || out.is_null() || cap == 0 {
         return 0;
     }
+    // SAFETY: `guest` es una cadena C válida.
+    let gb = unsafe { CStr::from_ptr(guest).to_bytes() };
     let dir = metal_dir_cached();
-    if dir.is_null() {
-        return 0;
+    if !dir.is_null() {
+        // SAFETY: `dir` es una cadena C válida.
+        let db = unsafe { CStr::from_ptr(dir).to_bytes() };
+        if let Some(suf) = sufijo_metal_invitado(gb) {
+            // SAFETY: `out` tiene `cap` bytes escribibles según precondición.
+            let dst = unsafe { slice::from_raw_parts_mut(out.cast::<u8>(), cap) };
+            escribir_cstr(dst, &[db, b"/TahoeMetal.bundle", suf]);
+            return 1;
+        }
     }
-    // SAFETY: `guest` y `dir` son cadenas C válidas.
-    let (gb, db) = unsafe { (CStr::from_ptr(guest).to_bytes(), CStr::from_ptr(dir).to_bytes()) };
-    let Some(suf) = sufijo_metal_invitado(gb) else {
-        return 0;
-    };
-    // SAFETY: `out` tiene `cap` bytes escribibles según precondición.
-    let dst = unsafe { slice::from_raw_parts_mut(out.cast::<u8>(), cap) };
-    escribir_cstr(dst, &[db, b"/TahoeMetal.bundle", suf]);
-    1
+    let adir = audio_dir_cached();
+    if !adir.is_null() {
+        // SAFETY: `adir` es una cadena C válida.
+        let adb = unsafe { CStr::from_ptr(adir).to_bytes() };
+        if let Some(suf) = sufijo_audio_invitado(gb) {
+            // SAFETY: `out` tiene `cap` bytes escribibles según precondición.
+            let dst = unsafe { slice::from_raw_parts_mut(out.cast::<u8>(), cap) };
+            escribir_cstr(dst, &[adb, b"/TahoeAudio.driver", suf]);
+            return 1;
+        }
+    }
+    0
 }
 
-/// Convierte una ruta del anfitrión dentro de `TAHOE_METAL` a su ruta en macOS.
+/// Convierte una ruta del anfitrión dentro de `TAHOE_METAL` o `TAHOE_AUDIO` a su ruta en macOS.
 ///
 /// # Safety
 /// `host` debe ser una cadena C válida y `out` escribible con `cap` bytes.
@@ -1126,26 +1249,40 @@ pub unsafe extern "C" fn tahoe_metal_guest(host: *const c_char, out: *mut c_char
     if host.is_null() || out.is_null() || cap == 0 {
         return 0;
     }
+    // SAFETY: `host` es una cadena C válida.
+    let hb = unsafe { CStr::from_ptr(host).to_bytes() };
     // SAFETY: literal C estático NUL-terminado.
     let dir = unsafe { getenv(c"TAHOE_METAL".as_ptr()) };
-    if dir.is_null() {
-        return 0;
+    if !dir.is_null() {
+        // SAFETY: `dir` es una cadena C válida.
+        let db = unsafe { CStr::from_ptr(dir).to_bytes() };
+        if !db.is_empty() && db.len() + 18 < 4200 {
+            if let Some(suf) = sufijo_metal_anfitrion(hb, db) {
+                if METAL_GUEST.len() + suf.len() < cap {
+                    // SAFETY: `out` tiene `cap` bytes escribibles.
+                    let dst = unsafe { slice::from_raw_parts_mut(out.cast::<u8>(), cap) };
+                    escribir_cstr(dst, &[METAL_GUEST, suf]);
+                    return 1;
+                }
+            }
+        }
     }
-    // SAFETY: `dir` y `host` son cadenas C válidas.
-    let (db, hb) = unsafe { (CStr::from_ptr(dir).to_bytes(), CStr::from_ptr(host).to_bytes()) };
-    if db.is_empty() || db.len() + 18 >= 4200 {
-        return 0;
+    let adir = audio_dir_cached();
+    if !adir.is_null() {
+        // SAFETY: `adir` es una cadena C válida.
+        let adb = unsafe { CStr::from_ptr(adir).to_bytes() };
+        if !adb.is_empty() && adb.len() + 18 < 4200 {
+            if let Some(suf) = sufijo_audio_anfitrion(hb, adb) {
+                if AUDIO_GUEST.len() + suf.len() < cap {
+                    // SAFETY: `out` tiene `cap` bytes escribibles.
+                    let dst = unsafe { slice::from_raw_parts_mut(out.cast::<u8>(), cap) };
+                    escribir_cstr(dst, &[AUDIO_GUEST, suf]);
+                    return 1;
+                }
+            }
+        }
     }
-    let Some(suf) = sufijo_metal_anfitrion(hb, db) else {
-        return 0;
-    };
-    if METAL_GUEST.len() + suf.len() >= cap {
-        return 0;
-    }
-    // SAFETY: `out` tiene `cap` bytes escribibles.
-    let dst = unsafe { slice::from_raw_parts_mut(out.cast::<u8>(), cap) };
-    escribir_cstr(dst, &[METAL_GUEST, suf]);
-    1
+    0
 }
 
 fn vol_fix_sysvol_virt(s: &mut LinuxStat, dfd: c_int, p: *const c_char) -> bool {
@@ -1260,7 +1397,9 @@ fn guest_dev(d: u64) -> u32 {
             return darwin_dev_calc(EMU_DISK_MAJOR, sv.minor);
         }
     }
-    if !root_bytes().is_empty() && (d == root_dev() || d == metal_overlay_dev()) {
+    if !root_bytes().is_empty()
+        && (d == root_dev() || d == metal_overlay_dev() || d == audio_overlay_dev())
+    {
         return darwin_dev_calc(EMU_DISK_MAJOR, ROOT_VOLUME_MINOR);
     }
     darwin_dev_calc(linux_major(d), linux_minor(d))
@@ -1358,6 +1497,9 @@ fn resolve_bytes<'a>(guest: &'a [u8], buf: &'a mut [u8]) -> &'a [u8] {
         if let Some(n) = resolver_rel_volumes_linux(AT_FDCWD, g, buf) {
             return &buf[..n];
         }
+        if let Some(n) = resolver_rel_audio(AT_FDCWD, g, buf) {
+            return &buf[..n];
+        }
     }
     let dir = metal_dir_cached();
     if !dir.is_null() {
@@ -1365,6 +1507,15 @@ fn resolve_bytes<'a>(guest: &'a [u8], buf: &'a mut [u8]) -> &'a [u8] {
         let db = unsafe { CStr::from_ptr(dir) }.to_bytes();
         if let Some(suf) = sufijo_metal_invitado(g) {
             let n = escribir_cstr(buf, &[db, b"/TahoeMetal.bundle", suf]);
+            return &buf[..n];
+        }
+    }
+    let adir = audio_dir_cached();
+    if !adir.is_null() {
+        // SAFETY: `adir` es una cadena C válida del entorno.
+        let adb = unsafe { CStr::from_ptr(adir) }.to_bytes();
+        if let Some(suf) = sufijo_audio_invitado(g) {
+            let n = escribir_cstr(buf, &[adb, b"/TahoeAudio.driver", suf]);
             return &buf[..n];
         }
     }
@@ -2021,6 +2172,9 @@ unsafe extern "C" fn bsd_faccessat(c: *mut Ctx) -> c_long {
         }
         let _ = rn;
         (AT_FDCWD, b.as_ptr().cast())
+    } else if let Some(rn) = resolver_rel_audio(dir, &p[..n], &mut b) {
+        let _ = rn;
+        (AT_FDCWD, b.as_ptr().cast())
     } else {
         if (mode & 2) != 0 && linux_guest_es_ro() && dfd_en_raiz_linux(dir) {
             return -D_EROFS;
@@ -2525,6 +2679,8 @@ unsafe extern "C" fn bsd_fstatat64(c: *mut Ctx) -> c_long {
     let (eff_dfd, path_ptr, resolved_hp): (c_int, *const c_char, Option<&[u8]>) =
         if p.first() != Some(&b'/') {
             if let Some(rn) = resolver_rel_volumes_linux(dfd, &p[..n], &mut b) {
+                (AT_FDCWD, b.as_ptr().cast(), Some(&b[..rn]))
+            } else if let Some(rn) = resolver_rel_audio(dfd, &p[..n], &mut b) {
                 (AT_FDCWD, b.as_ptr().cast(), Some(&b[..rn]))
             } else if dfd == AT_FDCWD {
                 let hp = resolve_bytes(&p[..n], &mut b);
@@ -3406,7 +3562,9 @@ unsafe extern "C" fn bsd_getattrlistbulk(c: *mut Ctx) -> c_long {
     }
 
     let is_volumes = (0..4096).contains(&fd) && dfd_es_volumes(fd);
+    let is_audio_hal = (0..4096).contains(&fd) && !is_volumes && dfd_es_audio_hal(fd);
     let mut saw_linux = false;
+    let mut saw_audio = false;
     loop {
         // SAFETY: `lseek(SEEK_CUR)` y `SYS_getdents64` sobre `fd` y `lin` válido.
         let start = unsafe { lseek(fd, 0, 1) };
@@ -3417,7 +3575,52 @@ unsafe extern "C" fn bsd_getattrlistbulk(c: *mut Ctx) -> c_long {
         if is_volumes && n > 0 && start == 0 {
             VOL_SYNTH[fd as usize].store(false, Ordering::Relaxed);
         }
+        if is_audio_hal && n > 0 && start == 0 {
+            AUDIO_SYNTH[fd as usize].store(false, Ordering::Relaxed);
+        }
         if n == 0 {
+            if is_audio_hal && !saw_audio && !AUDIO_SYNTH[fd as usize].swap(true, Ordering::Relaxed) {
+                let adir = audio_dir_cached();
+                if !adir.is_null() {
+                    // SAFETY: `adir` es cadena C válida del entorno.
+                    let adb = unsafe { CStr::from_ptr(adir) }.to_bytes();
+                    let mut ap = [0u8; 4200];
+                    escribir_cstr(&mut ap, &[adb, b"/TahoeAudio.driver"]);
+                    let mut s = linux_stat_zero();
+                    if sys_stat(ap.as_ptr().cast(), &mut s) == 0 {
+                        fid_note(s.st_ino, AUDIO_GUEST);
+                        let meta = AttrObjetoMeta {
+                            guest_dev: guest_dev(s.st_dev),
+                            mode: s.st_mode,
+                            ino: s.st_ino,
+                            par_ino: dir_ino,
+                            nlink: s.st_nlink,
+                            uid_guest: guest_uid(s.st_uid),
+                            gid_guest: guest_gid(s.st_gid),
+                            uid_raw: s.st_uid,
+                            euid_host: euid_h,
+                            size: s.st_size,
+                            blocks: s.st_blocks,
+                            blksize: s.st_blksize,
+                            rdev: s.st_rdev,
+                            atime: (s.st_atim.tv_sec, s.st_atim.tv_nsec),
+                            mtime: (s.st_mtim.tv_sec, s.st_mtim.tv_nsec),
+                            ctime: (s.st_ctim.tv_sec, s.st_ctim.tv_nsec),
+                            name: b"TahoeAudio.driver",
+                            fullpath: AUDIO_GUEST,
+                            nofirm_path: b"",
+                            is_mountpoint: false,
+                        };
+                        let mut ebuf = [0u8; 2048];
+                        let en = pack_entry(&mut ebuf, common, dir, file, cmnext, &meta, pack_inval);
+                        if used + en <= gsize {
+                            out.as_mut_slice()[used..used + en].copy_from_slice(&ebuf[..en]);
+                            used += en;
+                            count += 1;
+                        }
+                    }
+                }
+            }
             if is_volumes && !saw_linux && !VOL_SYNTH[fd as usize].swap(true, Ordering::Relaxed) {
                 let mut s = linux_stat_zero();
                 if sys_stat(c"/".as_ptr(), &mut s) == 0 {
@@ -3479,6 +3682,10 @@ unsafe extern "C" fn bsd_getattrlistbulk(c: *mut Ctx) -> c_long {
             if is_volumes && name.eq_ignore_ascii_case(b"Linux") {
                 saw_linux = true;
                 VOL_SYNTH[fd as usize].store(true, Ordering::Relaxed);
+            }
+            if is_audio_hal && name.eq_ignore_ascii_case(b"TahoeAudio.driver") {
+                saw_audio = true;
+                AUDIO_SYNTH[fd as usize].store(true, Ordering::Relaxed);
             }
             let mut name_c = [0u8; 256];
             escribir_cstr(&mut name_c, &[name]);
@@ -3589,6 +3796,7 @@ unsafe extern "C" fn bsd_fchdir(c: *mut Ctx) -> c_long {
 
 static DEV_SYNTH: [AtomicBool; 4096] = [const { AtomicBool::new(false) }; 4096];
 static VOL_SYNTH: [AtomicBool; 4096] = [const { AtomicBool::new(false) }; 4096];
+static AUDIO_SYNTH: [AtomicBool; 4096] = [const { AtomicBool::new(false) }; 4096];
 
 /// # Safety
 /// `c` es un puntero válido a `struct ctx`.
@@ -3623,11 +3831,59 @@ unsafe extern "C" fn bsd_getdirentries64(c: *mut Ctx) -> c_long {
         && !is_dev
         && linux_root_mode() != LinuxRootMode::Off
         && volumes_dir_id().is_some_and(|(vd, vi)| ds.st_dev == vd && ds.st_ino == vi);
+    let is_audio_hal = have_ds
+        && !is_dev
+        && !is_volumes
+        && !audio_dir_cached().is_null()
+        && audio_hal_dir_id().is_some_and(|(ad, ai)| ds.st_dev == ad && ds.st_ino == ai);
     if is_dev && n > 0 && start == 0 {
         DEV_SYNTH[fd as usize].store(false, Ordering::Relaxed);
     }
     if is_volumes && n > 0 && start == 0 {
         VOL_SYNTH[fd as usize].store(false, Ordering::Relaxed);
+    }
+    if is_audio_hal && n > 0 && start == 0 {
+        AUDIO_SYNTH[fd as usize].store(false, Ordering::Relaxed);
+    }
+    if is_audio_hal && n > 0 {
+        let lin = lin_buf.as_slice();
+        let mut p = 0usize;
+        let tot = n as usize;
+        while p + 19 <= tot {
+            let rl = u16::from_ne_bytes([lin[p + 16], lin[p + 17]]) as usize;
+            if rl < 19 || p + rl > tot {
+                break;
+            }
+            if cstr_bytes(&lin[p + 19..p + rl]).eq_ignore_ascii_case(b"TahoeAudio.driver") {
+                AUDIO_SYNTH[fd as usize].store(true, Ordering::Relaxed);
+                break;
+            }
+            p += rl;
+        }
+    }
+    if is_audio_hal && n == 0 && !AUDIO_SYNTH[fd as usize].swap(true, Ordering::Relaxed) {
+        let adir = audio_dir_cached();
+        if !adir.is_null() {
+            // SAFETY: `adir` es cadena C válida.
+            let adb = unsafe { CStr::from_ptr(adir) }.to_bytes();
+            let mut ap = [0u8; 4200];
+            escribir_cstr(&mut ap, &[adb, b"/TahoeAudio.driver"]);
+            let mut astat = linux_stat_zero();
+            if sys_stat(ap.as_ptr().cast(), &mut astat) == 0 {
+                let lin = lin_buf.as_mut_slice();
+                let nm = b"TahoeAudio.driver";
+                let rl = (19 + nm.len() + 1 + 7) & !7;
+                if rl <= lin.len() {
+                    lin[..rl].fill(0);
+                    lin[0..8].copy_from_slice(&astat.st_ino.to_ne_bytes());
+                    lin[8..16].copy_from_slice(&(0x7ffd_0002i64).to_ne_bytes());
+                    lin[16..18].copy_from_slice(&(rl as u16).to_ne_bytes());
+                    lin[18] = DT_DIR;
+                    lin[19..19 + nm.len()].copy_from_slice(nm);
+                    n = rl as c_long;
+                }
+            }
+        }
     }
     if is_volumes && n > 0 {
         // Si ya existe un directorio real `Linux` dentro de `/Volumes`, no lo duplicamos.
@@ -3832,6 +4088,27 @@ unsafe extern "C" fn bsd_fsctl(c: *mut Ctx) -> c_long {
 
 /// # Safety
 /// `c` es un puntero válido a `struct ctx`.
+unsafe extern "C" fn bsd_openat_dprotected(c: *mut Ctx) -> c_long {
+    // `openat_dprotected_np(fd, path, flags, class, dpflags, mode)` -> reubica `mode` en `a[3]`.
+    // SAFETY: `c` es válido; delega en `bsd_openat`.
+    let mut c2 = unsafe {
+        Ctx {
+            nr: (*c).nr,
+            a: (*c).a,
+            uc: (*c).uc,
+            ret2: (*c).ret2,
+            has_ret2: (*c).has_ret2,
+            raw_ret: (*c).raw_ret,
+            ind: (*c).ind,
+            context_restored: (*c).context_restored,
+        }
+    };
+    c2.a[3] = c2.a[5];
+    unsafe { bsd_openat(&mut c2) }
+}
+
+/// # Safety
+/// `c` es un puntero válido a `struct ctx`.
 unsafe extern "C" fn bsd_openat(c: *mut Ctx) -> c_long {
     // SAFETY: `c` es válido.
     let a = unsafe { (*c).a };
@@ -3867,6 +4144,11 @@ unsafe extern "C" fn bsd_openat(c: *mut Ctx) -> c_long {
         if es_escritura && linux_guest_es_ro() {
             return -D_EROFS;
         }
+        // SAFETY: `full` termina en NUL.
+        let raw_fd = unsafe { syscall(SYS_OPENAT, AT_FDCWD as c_long, full.as_ptr().cast::<c_char>(), flags as c_long, a[3] as c_int as c_long) };
+        fd = unsafe { open_symlink(AT_FDCWD, full.as_ptr().cast(), a[2] as c_int, flags, raw_fd) };
+        handled = true;
+    } else if p.first() != Some(&b'/') && resolver_rel_audio(dfd, p, &mut full).is_some() {
         // SAFETY: `full` termina en NUL.
         let raw_fd = unsafe { syscall(SYS_OPENAT, AT_FDCWD as c_long, full.as_ptr().cast::<c_char>(), flags as c_long, a[3] as c_int as c_long) };
         fd = unsafe { open_symlink(AT_FDCWD, full.as_ptr().cast(), a[2] as c_int, flags, raw_fd) };
@@ -4559,6 +4841,7 @@ pub extern "C" fn emu_fs_init() {
         reg_bsd(41, bsd_dup);
         reg_bsd(90, bsd_dup2);
         reg_bsd(470, bsd_fstatat64);
+        reg_bsd(218, bsd_openat_dprotected);
         reg_bsd(463, bsd_openat);
         reg_bsd(464, bsd_openat);
         reg_bsd(427, bsd_fsgetpath);
