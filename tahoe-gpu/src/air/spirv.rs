@@ -105,6 +105,7 @@ enum TV {
     Id(Word),
     C(V),
     Ptr(Base, Off),
+    PtrSel(Word, Box<TV>, Box<TV>),
     Tex(u32),
     Smp(Smp),
 }
@@ -321,23 +322,38 @@ impl<'a> Tr<'a> {
             // valor de otro bloque: por su variable
             let t = self.f.values[v].ty;
             if espacio(self.m, t).is_some() {
-                let base = *self.bases.get(&v).ok_or_else(|| {
-                    let d = |v: ValueId| match self.f.values[v].kind {
-                        ValueKind::Inst(b, k) => format!("{:?}", self.f.blocks[b].insts[k].inst),
-                        ref o => format!("{o:?}"),
-                    };
-                    let mut def = d(v);
-                    if let ValueKind::Inst(b, k) = self.f.values[v].kind {
-                        if let Inst::Phi { incoming } = &self.f.blocks[b].insts[k].inst {
-                            for (x, _) in incoming {
-                                def += &format!("; %{x} = {}", d(*x));
-                            }
+                if let Some(&base) = self.bases.get(&v) {
+                    let o = self.b.load(self.t_u32, None, var, None, []).map_err(|e| format!("{e:?}"))?;
+                    return Ok(TV::Ptr(base, Off::Id(o)));
+                }
+                if let ValueKind::Inst(b, k) = self.f.values[v].kind {
+                    match &self.f.blocks[b].insts[k].inst {
+                        Inst::Select { c, t: vt, f: vf } => {
+                            let cid = self.id(*c)?;
+                            let pt = self.tv(*vt)?;
+                            let pf = self.tv(*vf)?;
+                            return Ok(TV::PtrSel(cid, Box::new(pt), Box::new(pf)));
+                        }
+                        Inst::Gep { src_ty, ptr, idx, .. } => {
+                            let p = self.tv(*ptr)?;
+                            return self.gep_tv(*src_ty, p, idx);
+                        }
+                        _ => {}
+                    }
+                }
+                let d = |v: ValueId| match self.f.values[v].kind {
+                    ValueKind::Inst(b, k) => format!("{:?}", self.f.blocks[b].insts[k].inst),
+                    ref o => format!("{o:?}"),
+                };
+                let mut def = d(v);
+                if let ValueKind::Inst(b, k) = self.f.values[v].kind {
+                    if let Inst::Phi { incoming } = &self.f.blocks[b].insts[k].inst {
+                        for (x, _) in incoming {
+                            def += &format!("; %{x} = {}", d(*x));
                         }
                     }
-                    format!("puntero que cruza bloques sin base conocida: %{v} = {def}")
-                })?;
-                let o = self.b.load(self.t_u32, None, var, None, []).map_err(|e| format!("{e:?}"))?;
-                return Ok(TV::Ptr(base, Off::Id(o)));
+                }
+                return Err(format!("puntero que cruza bloques sin base conocida: %{v} = {def}"));
             }
             let st = self.ty(t)?;
             let x = self.b.load(st, None, var, None, []).map_err(|e| format!("{e:?}"))?;

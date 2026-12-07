@@ -275,6 +275,39 @@ impl Tr<'_> {
                 }
             }
         }
+        // Si un puntero que cruza bloques viene de Select/Gep de bases distintas, sus operandos también cruzan.
+        let mut ci = 0;
+        while ci < cruzan.len() {
+            let v = cruzan[ci];
+            ci += 1;
+            if espacio(self.m, f.values[v].ty).is_some() {
+                if let ValueKind::Inst(b, k) = f.values[v].kind {
+                    match &f.blocks[b].insts[k].inst {
+                        Inst::Select { c, t, f: ff } => {
+                            for u in [*c, *t, *ff] {
+                                if def_bloque.contains_key(&u)
+                                    && !cruzan.contains(&u)
+                                    && self.an.constantes.get(u).cloned().flatten().is_none()
+                                {
+                                    cruzan.push(u);
+                                }
+                            }
+                        }
+                        Inst::Gep { ptr, idx, .. } => {
+                            for u in std::iter::once(*ptr).chain(idx.iter().copied()) {
+                                if def_bloque.contains_key(&u)
+                                    && !cruzan.contains(&u)
+                                    && self.an.constantes.get(u).cloned().flatten().is_none()
+                                {
+                                    cruzan.push(u);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
         for v in cruzan {
             let t = f.values[v].ty;
             // punteros: la variable guarda el desplazamiento; texturas y samplers no cruzan por variables
@@ -433,6 +466,11 @@ impl Tr<'_> {
                 "air.front_facing" => {
                     let var = self.builtin(BuiltIn::FrontFacing, self.t_bool, StorageClass::Input);
                     TV::Id(self.b.load(self.t_bool, None, var, None, []).unwrap())
+                }
+                "air.point_coord" => {
+                    let v2 = self.vec_t(self.t_f32, 2);
+                    let var = self.builtin(BuiltIn::PointCoord, v2, StorageClass::Input);
+                    TV::Id(self.b.load(v2, None, var, None, []).unwrap())
                 }
                 "air.fragment_input" => {
                     let nombre = d.datos.iter().find_map(|x| match x { super::super::Dato::Txt(s) if s != "air.fragment_input" && !s.starts_with("air.") => Some(s.clone()), _ => None }).unwrap_or_default();

@@ -121,6 +121,8 @@ void diag_dump_threads(void);
 void diag_breakpoints(void);
 uint32_t cred_euid(void);
 uint32_t cred_egid(void);
+uint32_t cred_ruid(void);
+uint32_t cred_rgid(void);
 uint32_t cred_auid(void);           // nucleo/src/cred_ffi.rs: sesión de auditoría del proceso (auid, asid)
 uint32_t cred_asid(void);
 void cred_env(char* out, size_t cap);

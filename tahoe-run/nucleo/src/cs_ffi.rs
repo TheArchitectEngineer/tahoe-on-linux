@@ -10,9 +10,9 @@ use core::{ptr, slice};
 
 use super::cs::{
     CS_WHOLE, buscar_lc_code_signature, buscar_lc_uuid, cd_hash20, cs_cadena_cd, cs_cd_rank,
-    cs_status_flags, es_plataforma_apple, estado_proc_stat, extraer_arg3_cmdline,
-    extraer_blob_superblob, fat_x86_64_offset, macho64_cabecera, parsear_nspid_ultimo,
-    parsear_pid_decimal, parsear_thread_self_tid,
+    cs_status_flags, cs_validation_category, es_plataforma_apple, estado_proc_stat,
+    extraer_arg3_cmdline, extraer_blob_superblob, fat_x86_64_offset, macho64_cabecera,
+    parsear_nspid_ultimo, parsear_pid_decimal, parsear_thread_self_tid,
 };
 use super::port_ffi::{shm_pid_map_get, shm_pid_map_set};
 use super::runtime_ffi::{
@@ -850,6 +850,18 @@ fn cs_ops(pid: c_int, op: c_int, uaddr: u64, usize_arg: u64) -> c_long {
                 return -D_EINVAL;
             };
             escribir_u64(uaddr, v).map_or_else(|e| e, |()| 0)
+        }
+        17 => {
+            // CS_OPS_VALIDATION_CATEGORY
+            if usize_arg < 4 {
+                return -D_EINVAL;
+            }
+            let cd = match cs_blob_pid(pid, 0) {
+                Ok(v) => v,
+                Err(e) => return -e,
+            };
+            let cat = cs_validation_category(cd.as_ref().map(BufMalloc::as_slice));
+            escribir_u32(uaddr, cat).map_or_else(|e| e, |()| 0)
         }
         _ => {
             // SAFETY: formato literal con un entero `op`.

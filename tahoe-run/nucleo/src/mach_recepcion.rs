@@ -12,9 +12,10 @@ pub struct Cabecera {
     pub id: i32,
 }
 
+/// Metadatos del emisor de un mensaje Mach: `[pid, euid, egid, auid, asid, ruid, rgid]`.
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct Emisor { pub datos: [u32; 5] }
+pub struct Emisor { pub datos: [u32; 7] }
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -52,7 +53,7 @@ pub fn trailer(options: u64, emisor: Emisor, contexto: u64) -> Trailer {
         t.bytes[16..20].copy_from_slice(&s[2].to_le_bytes());
     }
     if len >= 52 {
-        let audit = [s[3], s[1], s[2], s[1], s[2], s[0], s[4], 1];
+        let audit = [s[3], s[1], s[2], s[5], s[6], s[0], s[4], 1];
         for (i, v) in audit.iter().enumerate() {
             t.bytes[20 + i * 4..24 + i * 4].copy_from_slice(&v.to_le_bytes());
         }
@@ -87,7 +88,7 @@ mod tests {
     }
     #[test]
     fn trailers_bytes_y_opciones() {
-        let s = Emisor { datos: [0x12345678, 501, 20, u32::MAX, 100000] };
+        let s = Emisor { datos: [0x12345678, 501, 20, u32::MAX, 100000, 0, 0] };
         let ctx = 0x123456789abcdef0u64;
         for elems in 0..16 {
             let options = (elems << 24) | 0xfedcba980000000c;
@@ -100,7 +101,7 @@ mod tests {
                 expected[12..20].copy_from_slice(&[0xf5, 1, 0, 0, 20, 0, 0, 0]);
             }
             if len >= 52 {
-                let words = [u32::MAX, 501, 20, 501, 20, 0x12345678, 100000, 1];
+                let words = [u32::MAX, 501, 20, 0, 0, 0x12345678, 100000, 1];
                 for (i, w) in words.iter().enumerate() {
                     expected[20+i*4..24+i*4].copy_from_slice(&w.to_le_bytes());
                 }
@@ -114,7 +115,7 @@ mod tests {
         use core::mem::{align_of, offset_of, size_of};
         assert_eq!((size_of::<Cabecera>(), align_of::<Cabecera>()), (24, 4));
         assert_eq!(offset_of!(Cabecera, id), 20);
-        assert_eq!(size_of::<Emisor>(), 20);
+        assert_eq!(size_of::<Emisor>(), 28);
         assert_eq!((size_of::<Trailer>(), align_of::<Trailer>()), (72, 4));
         assert_eq!(offset_of!(Trailer, len), 68);
     }

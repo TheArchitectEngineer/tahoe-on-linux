@@ -216,18 +216,27 @@ impl Tr<'_> {
             Inst::Select { c, t, f } => {
                 if espacio(m, ty).is_some() {
                     let (pt, pf) = (self.tv(*t)?, self.tv(*f)?);
-                    // con undef en un lado vale el otro
+                    // con undef o nulo en un lado vale el otro; samplers (fijo vs argumento) toman el argumento
                     match (&pt, &pf) {
                         (TV::C(V::Undef), x) | (x, TV::C(V::Undef)) => return Ok(Some(x.clone())),
+                        (TV::Ptr(Base::Nula, _), x) | (x, TV::Ptr(Base::Nula, _)) => return Ok(Some(x.clone())),
+                        (TV::Smp(s), TV::Ptr(Base::Glob(_), _)) | (TV::Ptr(Base::Glob(_), _), TV::Smp(s)) => {
+                            return Ok(Some(TV::Smp(*s)));
+                        }
+                        (TV::Smp(s), TV::Smp(_)) => return Ok(Some(TV::Smp(*s))),
                         _ => {}
                     }
-                    let (TV::Ptr(bt, ot), TV::Ptr(bf, of)) = (pt.clone(), pf.clone()) else { return Err(format!("select de punteros sin forma conocida: {pt:?} / {pf:?}")) };
-                    if bt != bf {
-                        return Err("select entre punteros de bases distintas".into());
-                    }
                     let cid = self.id(*c)?;
-                    let (x, y) = (self.off_id(ot), self.off_id(of));
-                    return Ok(Some(TV::Ptr(bt, Off::Id(self.b.select(self.t_u32, None, cid, x, y).unwrap()))));
+                    if let (TV::Ptr(bt, ot), TV::Ptr(bf, of)) = (pt.clone(), pf.clone()) {
+                        if bt == bf {
+                            let (x, y) = (self.off_id(ot), self.off_id(of));
+                            return Ok(Some(TV::Ptr(bt, Off::Id(self.b.select(self.t_u32, None, cid, x, y).unwrap()))));
+                        }
+                    }
+                    if matches!(pt, TV::Ptr(..) | TV::PtrSel(..)) && matches!(pf, TV::Ptr(..) | TV::PtrSel(..)) {
+                        return Ok(Some(TV::PtrSel(cid, Box::new(pt), Box::new(pf))));
+                    }
+                    return Err(format!("select de punteros sin forma conocida: {pt:?} / {pf:?}"));
                 }
                 let st = self.ty(ty)?;
                 let mut cid = self.id(*c)?;
@@ -289,12 +298,8 @@ impl Tr<'_> {
                 TV::Id(self.b.composite_insert(st, None, x, base, idx.clone()).unwrap())
             }
             Inst::Load { ptr, .. } => {
-                let (base, off) = match self.tv(*ptr)? {
-                    TV::Ptr(b, o) => (b, o),
-                    TV::C(V::Undef) => (Base::Nula, Off::C(0)), // buffer ausente en esta variante
-                    _ => return Err("load de algo que no es memoria".into()),
-                };
-                TV::Id(self.cargar(base, off, ty)?)
+                let p = self.tv(*ptr)?;
+                TV::Id(self.cargar_tv(p, ty)?)
             }
             Inst::Store { ptr, val, .. } => {
                 let (base, off) = match self.tv(*ptr)? {
@@ -310,12 +315,7 @@ impl Tr<'_> {
             Inst::Alloca { .. } => return Err("alloca fuera de sitio".into()),
             Inst::Gep { src_ty, ptr, idx, .. } => {
                 let p = self.tv(*ptr)?;
-                match p {
-                    TV::Ptr(base, off) => TV::Ptr(base, self.gep(*src_ty, off, idx)?),
-                    TV::Tex(_) | TV::Smp(_) => p,
-                    TV::C(V::Undef) => TV::Ptr(Base::Nula, Off::C(0)), // buffer ausente en esta variante
-                    _ => return Err("gep sobre algo que no es memoria".into()),
-                }
+                self.gep_tv(*src_ty, p, idx)?
             }
             Inst::Call { callee, args, .. } => return self.llamada(*callee, args, ty),
             Inst::Fence => return Ok(None),
@@ -1565,6 +1565,73 @@ impl Tr<'_> {
             self.b.image_sample_implicit_lod(vec4, None, si, coord, if flags.is_empty() { None } else { Some(flags) }, ops).unwrap()
         };
         res_ty(self, texel).map(Some)
+    }
+
+    pub(crate) fn gep_tv(&mut self, src_ty: TypeId, p: TV, idx: &[ValueId]) -> Result<TV, String> {
+        match p {
+            TV::Ptr(base, off) => Ok(TV::Ptr(base, self.gep(src_ty, off, idx)?)),
+            TV::PtrSel(c, t, f) => {
+                let nt = self.gep_tv(src_ty, *t, idx)?;
+                let nf = self.gep_tv(src_ty, *f, idx)?;
+                Ok(TV::PtrSel(c, Box::new(nt), Box::new(nf)))
+            }
+            TV::Tex(_) | TV::Smp(_) => Ok(p),
+            TV::C(V::Undef) => Ok(TV::Ptr(Base::Nula, Off::C(0))),
+            _ => Err("gep sobre algo que no es memoria".into()),
+        }
+    }
+
+    fn seleccionar_valor(&mut self, cid: Word, ty: TypeId, x: Word, y: Word) -> Result<Word, String> {
+        match &self.m.types[ty] {
+            Type::Struct { elems: fields, .. } => {
+                let fs = fields.clone();
+                let mut elems = Vec::with_capacity(fs.len());
+                for (i, fty) in fs.iter().enumerate() {
+                    let sft = self.ty(*fty)?;
+                    let ex = self.b.composite_extract(sft, None, x, [i as u32]).unwrap();
+                    let ey = self.b.composite_extract(sft, None, y, [i as u32]).unwrap();
+                    elems.push(self.seleccionar_valor(cid, *fty, ex, ey)?);
+                }
+                let st = self.ty(ty)?;
+                Ok(self.b.composite_construct(st, None, elems).unwrap())
+            }
+            Type::Array(n, ety) => {
+                let (n, ety) = (*n, *ety);
+                let set = self.ty(ety)?;
+                let mut elems = Vec::with_capacity(n as usize);
+                for i in 0..n as u32 {
+                    let ex = self.b.composite_extract(set, None, x, [i]).unwrap();
+                    let ey = self.b.composite_extract(set, None, y, [i]).unwrap();
+                    elems.push(self.seleccionar_valor(cid, ety, ex, ey)?);
+                }
+                let st = self.ty(ty)?;
+                Ok(self.b.composite_construct(st, None, elems).unwrap())
+            }
+            _ => {
+                let st = self.ty(ty)?;
+                let nv = comps(self.m, ty);
+                let c = if nv > 1 {
+                    let bt = self.vec_t(self.t_bool, nv);
+                    self.b.composite_construct(bt, None, vec![cid; nv as usize]).unwrap()
+                } else {
+                    cid
+                };
+                Ok(self.b.select(st, None, c, x, y).unwrap())
+            }
+        }
+    }
+
+    fn cargar_tv(&mut self, p: TV, ty: TypeId) -> Result<Word, String> {
+        match p {
+            TV::Ptr(b, o) => self.cargar(b, o, ty),
+            TV::C(V::Undef) => self.cargar(Base::Nula, Off::C(0), ty),
+            TV::PtrSel(c, t, f) => {
+                let vt = self.cargar_tv(*t, ty)?;
+                let vf = self.cargar_tv(*f, ty)?;
+                self.seleccionar_valor(c, ty, vt, vf)
+            }
+            _ => Err("load de algo que no es memoria".into()),
+        }
     }
 }
 

@@ -22,14 +22,15 @@ use super::fs::{
     KNOWN_BULK_COMMON, KNOWN_BULK_FILE, KNOWN_VOL_ATTRS, KNOWN_VOL_COMMON, LINUX_DISK_MINOR,
     LINUX_MOUNT_GUEST, LinuxRootMode, MAX_OVERLAYS, METAL_GUEST, MNT_DONTBROWSE, MNT_DOVOLFS,
     MNT_JOURNALED, MNT_LOCAL, MNT_MULTILABEL, MNT_NODEV, MNT_NOSUID, MNT_RDONLY, MNT_ROOTFS,
-    MNT_UPDATE, ROOT_VOLUME_MINOR, accessx_a_modo, amfi_dyld_policy_flags, codificar_dirent_darwin,
-    darwin_dev_calc, decodificar_fstore, dividir_padre_nombre, emu_disk_node, es_host_passthrough,
-    fid_hash, filtrar_listxattr, flock_tipo_a_darwin, flock_tipo_a_linux, indice_sysvol_en_host,
-    linux_major, linux_makedev, linux_minor, lseek_whence_a_linux, mmap_flags_a_linux,
-    mwl_resolver_entrada, pack_entry, pack_volumen, parsear_dev_ttys,
-    parsear_linea_mountinfo_tmpfs, parsear_linux_root_mode, parsear_overlays,
-    sufijo_audio_anfitrion, sufijo_audio_invitado, sufijo_linux_invitado, sufijo_metal_anfitrion,
-    sufijo_metal_invitado, sufijo_overlay_anfitrion, sufijo_overlay_invitado,
+    MNT_UPDATE, ROOT_VOLUME_MINOR, SANDBOX_SYSCALL_EXTENSION_CONSUME,
+    SANDBOX_SYSCALL_EXTENSION_ISSUE, accessx_a_modo, amfi_dyld_policy_flags,
+    codificar_dirent_darwin, darwin_dev_calc, decodificar_fstore, dividir_padre_nombre,
+    emu_disk_node, es_host_passthrough, fid_hash, filtrar_listxattr, flock_tipo_a_darwin,
+    flock_tipo_a_linux, indice_sysvol_en_host, linux_major, linux_makedev, linux_minor,
+    lseek_whence_a_linux, mmap_flags_a_linux, mwl_resolver_entrada, pack_entry, pack_volumen,
+    parsear_dev_ttys, parsear_linea_mountinfo_tmpfs, parsear_linux_root_mode, parsear_overlays,
+    sandbox_formatear_token, sufijo_audio_anfitrion, sufijo_audio_invitado, sufijo_linux_invitado,
+    sufijo_metal_anfitrion, sufijo_metal_invitado, sufijo_overlay_anfitrion, sufijo_overlay_invitado,
 };
 use super::fs2::tahoe_resolve_skip as resolve_skip;
 use super::iokit_linux::{parsear_volsize_texto, repartir_espacio_apfs};
@@ -4696,6 +4697,52 @@ unsafe extern "C" fn bsd_mac_syscall(c: *mut Ctx) -> c_long {
             };
         }
         return 0;
+    }
+    if &pol[..pol_len] == b"Sandbox" && a2 != 0 {
+        if a1 == SANDBOX_SYSCALL_EXTENSION_ISSUE {
+            // 7 palabras en `a2`: { class*, kind, data*, flags, token_out*, pid, pid_ver }
+            let Ok(class_ptr) = leer_u64(a2) else {
+                return -D_EFAULT;
+            };
+            let Ok(kind) = leer_u64(a2.wrapping_add(8)) else {
+                return -D_EFAULT;
+            };
+            let Ok(data_ptr) = leer_u64(a2.wrapping_add(16)) else {
+                return -D_EFAULT;
+            };
+            let Ok(token_out) = leer_u64(a2.wrapping_add(32)) else {
+                return -D_EFAULT;
+            };
+            if token_out != 0 {
+                let mut cbuf = [0u8; 128];
+                let clen = if class_ptr != 0 && leer_cadena_invitado(class_ptr, &mut cbuf).is_ok() {
+                    cbuf.iter().position(|&b| b == 0).unwrap_or(cbuf.len())
+                } else {
+                    0
+                };
+                let mut dbuf = [0u8; 1024];
+                let dlen = if data_ptr != 0 && leer_cadena_invitado(data_ptr, &mut dbuf).is_ok() {
+                    dbuf.iter().position(|&b| b == 0).unwrap_or(dbuf.len())
+                } else {
+                    0
+                };
+                let mut tok = [0u8; 2048];
+                let tlen = sandbox_formatear_token(&cbuf[..clen], kind, &dbuf[..dlen], &mut tok);
+                if tlen > 0 && escribir_invitado(token_out, &tok[..tlen]).is_err() {
+                    return -D_EFAULT;
+                }
+            }
+            return 0;
+        }
+        if a1 == SANDBOX_SYSCALL_EXTENSION_CONSUME {
+            // 3 palabras en `a2`: { token*, len, handle_out* }
+            if let Ok(handle_out) = leer_u64(a2.wrapping_add(16)) {
+                if handle_out != 0 && escribir_u64(handle_out, 1).is_err() {
+                    return -D_EFAULT;
+                }
+            }
+            return 0;
+        }
     }
     // SAFETY: `trace_all` de solo lectura; `pol` termina en NUL.
     if unsafe { trace_all != 0 } {

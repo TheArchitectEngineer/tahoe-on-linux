@@ -16,7 +16,13 @@
 
 Ejecuta **binarios reales de Apple macOS 26 (Tahoe) `x86_64`** de forma nativa sobre Linux — **sin máquina virtual, sin módulos de kernel y sin XNU**.
 
-**LiMac** (**Li**nux + **Mac**OS) combina una capa de compatibilidad en espacio de usuario **100 % Rust** (`tahoe-run`, basada en `PR_SET_SYSCALL_USER_DISPATCH` de Linux ≥ 5.11) con un **CLI/TUI unificado estilo Neovim/LazyVim (`limac`, bilingüe EN/ES)**. Carga el `dyld` real de Apple, mapea la caché compartida `dyld_shared_cache_x86_64h` de 5,5 GB, arranca el `launchd` original de Apple como PID 1 dentro de espacios de nombres de Linux, ejecuta las **Apple Command Line Tools (`clang`/`clang++` 21, `swiftc` 6.3.3, `python3`, `git`, `make`)**, levanta red y DNS reales al arranque (`curl https://example.com` → `HTTP/2 200`), expone Linux en `/Volumes/Linux` vía IOKit y traduce shaders Metal 2 AIR a Vulkan SPIR-V (`tahoe-gpu` / `tahoe-metal`).
+**LiMac** (**Li**nux + **Mac**OS) combina una capa de compatibilidad en espacio de usuario **100 % Rust** (`tahoe-run`, basada en `PR_SET_SYSCALL_USER_DISPATCH` de Linux ≥ 5.11) con un **CLI/TUI unificado estilo Neovim/LazyVim (`limac`, bilingüe EN/ES)**. Carga el `dyld` real de Apple, mapea la caché compartida `dyld_shared_cache_x86_64h` de 5,5 GB, arranca el `launchd` original de Apple como PID 1 dentro de espacios de nombres de Linux, ejecuta las **Apple Command Line Tools (`clang`/`clang++` 21, `swiftc` 6.3.3, `python3`, `git`, `make`)**, levanta red y DNS reales al arranque (`curl https://example.com` → `HTTP/2 200`), expone Linux en `/Volumes/Linux` vía IOKit, traduce shaders Metal 2 AIR a Vulkan SPIR-V (`tahoe-gpu` / `tahoe-metal`) y arranca **sesiones gráficas Aqua reales de macOS 26.7.3 (`WindowServer` → `loginwindow` → `Dock` y `Finder`)**.
+
+<p align="center">
+  <img src="docs/capturas/2026-12-07-desktop-macos26.png" alt="Escritorio real de macOS 26.7.3 Tahoe con Dock Liquid Glass a color, barra de menús y diálogo nativo de AppKit corriendo en Linux sin VM" width="820" />
+  <br />
+  <em>Sesión gráfica Aqua real de macOS 26.7.3 (25G342) (<code>gui/501</code>, 111 servicios activos: <code>WindowServer</code>, <code>loginwindow</code>, <code>Dock</code>, <code>Finder</code>, <code>SystemUIServer</code>, <code>WallpaperAgent</code>) ejecutándose nativamente en Linux sin máquina virtual.</em>
+</p>
 
 ---
 
@@ -79,7 +85,7 @@ WindowServer Anonymous: 35.2 MB -> 35.3 MB (0.0 MB más)
 | Subsistema | Estado verificado | Evidencia |
 |---|---|---|
 | **Apple Command Line Tools** | **Apple `clang`/`clang++` 21.0.0**, **Apple Swift 6.3.3 (`swiftc`)**, **Python 3.9** (`ssl`/`sqlite3`/`json`), **Git 2.50.1**, `make`, `lldb`, `otool`/`nm`/`lipo`/`size`/`strings`/`ar`/`strip`, `m4`, `flex`, `bison` compilan y ejecutan binarios Mach-O reales (`clt.sh --barrido`: **50/50 shims CLT OK**, `0 sig`, `0 shim_err`, `fallos=0`). | [`validacion_clt.out`](tools/colab/logs/validacion_clt.out) |
-| **Emulador núcleo (`tahoe-run/nucleo`)** | **100 % Rust** (0 archivos `.c` activos), ELF estático sin PIE, **183/183 pruebas unitarias** (`cargo test --lib`, `0,30 s`), tablas Mach/Shold O(1) y workqueues sobre futex, corre incluso dentro de contenedores Linux estándar (incluido Google Colab). | [`nucleo-tests.yml`](.github/workflows/nucleo-tests.yml) |
+| **Emulador núcleo (`tahoe-run/nucleo`)** | **100 % Rust** (0 archivos `.c` activos), ELF estático sin PIE, **185/185 pruebas unitarias** (`cargo test --lib`, `0,30 s`), tablas Mach/Shold O(1) y workqueues sobre futex, corre incluso dentro de contenedores Linux estándar (incluido Google Colab). | [`nucleo-tests.yml`](.github/workflows/nucleo-tests.yml) |
 | **CLI/TUI unificado (`limac`)** | Binario único en Rust de ~1,5 MB (`ratatui` + `crossterm` + `clap`) con ergonomía LazyVim, cambio EN/ES en vivo, `doctor` del anfitrión, asistente automático y envoltorio completo de `tools/`. | [`limac-cli.yml`](.github/workflows/limac-cli.yml) |
 | **`launchd` PID 1 y shell completa** | Arranca el `launchd` real de Apple como PID 1 (**408 servicios registrados, 120 activos**) con **`pbcopy`/`pbpaste`** nativos (`com.apple.pboard` auto-arrancado), `top` e `iostat` reales, y trampas anidadas POSIX verificadas en `/bin/zsh` y `/bin/dash` (`25/26` en la suite de shell). `shell_survey.sh` (82 órdenes × 2 pasadas): **79/80 disponibles OK** con CLT (`78/80` sin CLT), `0 COLGADA`, `0 SEÑAL`. | [`validacion_shell_100.out`](tools/colab/logs/validacion_shell_100.out) |
 | **Audio real (CoreAudio → Linux)** | `AudioServerPlugIn` CoreAudio HAL **100 % Rust `no_std`** (`tahoe-audio` / `TahoeAudio.driver`, compilado sin Xcode/SDK) que expone **Tahoe Linux Audio** (`48 kHz` estéreo `Float32`, salida predeterminada) y envía PCM real a **PipeWire (`pw-cat`) / PulseAudio (`pacat`) / ALSA (`aplay`) / WAV** vía `tools/tahoe_audio_srv.py`. Verificado de punta a punta con `afplay Glass.aiff` + `Ping.aiff` (`221 760` tramas, `peak=0.2965`, `rms=0.0190`). | [`tahoe-audio/LEEME.md`](tahoe-audio/LEEME.md) |
@@ -87,7 +93,8 @@ WindowServer Anonymous: 35.2 MB -> 35.3 MB (0.0 MB más)
 | **Red y DNS automáticos al arranque** | `configd` (`IPConfiguration` + `IPMonitor`) + `/dev/bpf*` virtual con respuestas ARP reales + `SIOC*` de XNU + `PF_ROUTE` + NECP: en arranque limpio alcanza `IsPublished: TRUE`, `RouterARPVerified: TRUE`, `scutil --dns` `Reachable`, `dig`/`dscacheutil` resuelven IPv4 y **`curl -fsSLI https://example.com` → `HTTP/2 200`**. | [`validacion_red_auto.out`](tools/colab/logs/validacion_red_auto.out) |
 | **Introspección y scripting** | `lsof` (archivos, PTY, sockets IPv4/IPv6, listado global con `launchd`), `vmmap -summary` (propio e inter-proceso sobre `bash` y `launchd` PID 1), `powermetrics -n 1 -i 100`, `JavaScriptCore` (`jsc` JIT + Wasm), `osascript` (AppleScript y JXA + Foundation), `ruby 2.6.10`, `sqlite3`, `zsh`. | [`validacion_vmmap.out`](tools/colab/logs/validacion_vmmap.out) |
 | **Puente IOKit Linux, discos y llaveros** | `TahoeLinuxHostBridge` (kernel/CPU/RAM/distro de Linux en vivo), `AppleSmartBattery`, `disk2`/`disk2s1` montado en `/Volumes/Linux` (`ro` por omisión, `--linux-rw`, `--sin-linux`). `diskutil_completo.sh` **11/11** (`APFS Capacity Consumed` con tamaños reales), `iokit_linux.sh` **9/9**, desbloqueo de `System.keychain` OK y `0` huérfanos en `/dev/shm`. | [`validacion_clt.out`](tools/colab/logs/validacion_clt.out) |
-| **Metal 2 → Vulkan (Rust) e IOPresentment** | Traductor AIR → SPIR-V `tahoe-gpu` (QuartzCore **156/156 válidos** con `spirv-val`) + driver `tahoe-metal` + `IOPresentment` (`GPUWrangler`, `AGDC`, `IOAccelDisplayPipe`): `WindowServer` compone fotogramas RGB reales en Vulkan vía Metal (`IOSurface` → `/dev/shm/tahoe-fb-*`, `FbHdr.seq` avanzando, `metalprobe render` `RC=0`, fallback CPU intacto, `0` fugas en `/dev/shm`). | [`validacion_iopresentment.out`](tools/colab/logs/validacion_iopresentment.out) |
+| **Sesión gráfica hasta el Escritorio (`gui/501`)** | Traspaso Aqua completo tras el login en macOS 26.7.3 (`25G342`) en modo CPU: inicio de sesión HID (`SecurityAgent` + `loginwindow`) → `gui/501` (**111 servicios activos**, `bringup time = 5340 ms`) con **`WindowServer`**, **`loginwindow`**, **`Dock`**, **`Finder`**, **`SystemUIServer`** y **`WallpaperAgent`** vivos simultáneamente dibujando barra de menús, fondo y Dock Liquid Glass completo (`1280×800`), `pbcopy`/`pbpaste` OK (`rc=0`), `Language Chooser` (`MainMenu.nib`) intacto y `0` fugas en `/dev/shm`. | [`validacion_escritorio.out`](tools/colab/logs/validacion_escritorio.out) |
+| **Metal 2 → Vulkan (Rust) e IOPresentment** | Traductor AIR → SPIR-V `tahoe-gpu` (QuartzCore **156/156 válidos** con `spirv-val` + `PtrSel`/`PointCoord`) + driver `tahoe-metal` (**0 selectores `sin implementar`** en macOS 26.7.3 completo) + `IOPresentment` (`GPUWrangler`, `AGDC`, `IOAccelDisplayPipe`): `WindowServer` compone fotogramas RGB reales en Vulkan vía Metal (`IOSurface` → `/dev/shm/tahoe-fb-*`, `FbHdr.seq` avanzando, `metalprobe render` `RC=0`, fallback CPU intacto, `0` fugas en `/dev/shm`). | [`validacion_iopresentment.out`](tools/colab/logs/validacion_iopresentment.out) |
 
 ---
 
@@ -106,7 +113,7 @@ WindowServer Anonymous: 35.2 MB -> 35.3 MB (0.0 MB más)
 git clone https://github.com/ediwiuwj/limac.git
 cd limac
 
-# Ejecutar las 183 pruebas unitarias del núcleo Rust (sin imagen de macOS ni fuentes XNU)
+# Ejecutar las 185 pruebas unitarias del núcleo Rust (sin imagen de macOS ni fuentes XNU)
 cargo test --lib --locked --manifest-path tahoe-run/nucleo/Cargo.toml
 
 # Compilar el CLI/TUI unificado estilo LazyVim (`limac`)
@@ -147,7 +154,7 @@ export LIMAC_ROOT=/ruta/a/macos26
 | Ruta | Descripción |
 |---|---|
 | [`limac/`](limac/) | CLI/TUI unificado estilo LazyVim en Rust (`ratatui` + `crossterm` + `clap`, EN/ES). |
-| [`tahoe-run/nucleo/`](tahoe-run/nucleo/) | Capa de compatibilidad 100 % Rust en espacio de usuario (`no_std` staticlib + 184 pruebas unitarias): syscalls BSD, Mach IPC/VM, IOKit, BPF/NECP, AMFI, CodeSign y APFS/firmlinks. |
+| [`tahoe-run/nucleo/`](tahoe-run/nucleo/) | Capa de compatibilidad 100 % Rust en espacio de usuario (`no_std` staticlib + 185 pruebas unitarias): syscalls BSD, Mach IPC/VM, IOKit, BPF/NECP, AMFI, CodeSign y APFS/firmlinks. |
 | [`tahoe-gpu/`](tahoe-gpu/) | Servidor GPU Vulkan en Rust y traductor de shaders Apple Metal AIR → SPIR-V. |
 | [`tahoe-metal/`](tahoe-metal/) | Bundle driver Metal 2 invitado (`TahoeMetal.bundle`) que conecta Metal de macOS con `tahoe-gpu`. |
 | [`tahoe-audio/`](tahoe-audio/) | `AudioServerPlugIn` CoreAudio HAL 100 % Rust `no_std` (`TahoeAudio.driver`) que envía el audio PCM de `coreaudiod` a PipeWire/PulseAudio/ALSA en Linux (`tools/tahoe_audio_srv.py`). |
@@ -159,9 +166,13 @@ export LIMAC_ROOT=/ruta/a/macos26
 
 ---
 
-## Hito gráfico (pantalla real de inicio de sesión de macOS 26 en Linux)
+## Hito gráfico (inicio de sesión y escritorio completo de macOS 26 en Linux)
 
-La meta a largo plazo es un escritorio gráfico completo de macOS dentro de una ventana de Linux con composición Metal sobre Vulkan. `WindowServer`, `loginwindow` y `SecurityAgent` ya arrancan sin caerse (memoria `Anonymous` estable en ~35 MB), renderizan la **pantalla completa de inicio de sesión de macOS 26 Tahoe** en el framebuffer emulado de `1280×800` y reciben entrada real de teclado y ratón HID (`tools/tahoe-view` / `tools/diag/entrada.py`):
+La meta a largo plazo es un escritorio gráfico completo de macOS dentro de una ventana de Linux con composición Metal sobre Vulkan. En macOS 26.7.3 (`25G342`) en modo CPU, `WindowServer`, `loginwindow` y `SecurityAgent` renderizan la **pantalla de inicio de sesión de macOS 26 Tahoe** en el framebuffer emulado de `1280×800`, reciben entrada real de teclado y ratón HID (`tools/tahoe-view` / `tools/diag/entrada.py`) y completan el traspaso Aqua completo hacia **`gui/501`** (**111 servicios activos**) con **`Dock`**, **`Finder`**, **`SystemUIServer`** y **`WallpaperAgent`** vivos simultáneamente — dibujando la barra de menús superior, ventanas nativas de AppKit y el **Dock Liquid Glass de macOS 26 a color** (ver [`validacion_escritorio.out`](tools/colab/logs/validacion_escritorio.out)):
+
+![Escritorio de macOS 26 Tahoe con Dock Liquid Glass a color, barra de menús y ventana AppKit nativa corriendo en Linux con LiMac](docs/capturas/2026-12-07-desktop-macos26.png)
+
+![Dock Liquid Glass a color de macOS 26 Tahoe ejecutándose nativamente en Linux](docs/capturas/2026-12-07-dock-liquid-glass.png)
 
 ![Pantalla de inicio de sesión de macOS 26 Tahoe renderizada nativamente en Linux con LiMac](docs/capturas/2026-12-06-login-macos26.png)
 
@@ -174,7 +185,7 @@ La meta a largo plazo es un escritorio gráfico completo de macOS dentro de una 
 
 </details>
 
-*La composición Metal sobre Vulkan vía `IOPresentment` en `WindowServer` está operativa con `TAHOE_METAL` (manteniendo el fallback por CPU cuando está desactivado). Siguiente hito gráfico: completar el traspaso tras el inicio de sesión hacia `Dock` y `Finder` ([Issue #14](https://github.com/ediwiuwj/limac/issues/14)) y la cobertura completa de Metal 2 ([Issue #17](https://github.com/ediwiuwj/limac/issues/17)). Consulta [`docs/pendientes.md`](docs/pendientes.md).*
+*La composición Metal sobre Vulkan vía `IOPresentment` en `WindowServer` está operativa con `TAHOE_METAL` (`0` selectores `sin implementar` en `tahoe-metal` sobre 26.7.3 completo, manteniendo intacto el escritorio en modo CPU cuando está desactivado). Siguiente hito gráfico: cobertura completa de Metal 2 — desplazamientos de storage buffer sin alinear y `MTL_VISIBLE_FN_REF` — ([Issue #17](https://github.com/ediwiuwj/limac/issues/17)) y soporte TCC para `screencapture` nativo. Consulta [`docs/pendientes.md`](docs/pendientes.md).*
 
 ---
 

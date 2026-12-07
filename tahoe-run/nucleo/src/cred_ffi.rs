@@ -30,49 +30,70 @@ extern "C" {
 }
 
 static CRED: Cerrojo<EstadoCred> = Cerrojo::nuevo(EstadoCred::nuevo());
-static SES_FD: Cerrojo<c_int> = Cerrojo::nuevo(-2);
+
+struct SesCache {
+    fd: c_int,
+    con_owner: bool,
+}
+
+static SES_FD: Cerrojo<SesCache> = Cerrojo::nuevo(SesCache {
+    fd: -2,
+    con_owner: false,
+});
 
 fn ses_fd() -> c_int {
-    let mut fd = SES_FD.bloquear();
-    if *fd == -2 {
-        let mut ruta = [0u8; 160];
-        let pref = b"/dev/shm/tahoe.";
-        let suf = b".sesiones";
-        // SAFETY: cadena literal terminada en NUL; `getenv` devuelve NULL o cadena válida.
-        let owner_ptr = unsafe { getenv(c"TAHOE_PORTS_OWNER".as_ptr()) };
-        let owner: &[u8] = if owner_ptr.is_null() {
-            b"x"
-        } else {
-            // SAFETY: `owner_ptr` es una cadena C válida del entorno.
-            unsafe { CStr::from_ptr(owner_ptr) }.to_bytes()
-        };
-        let max_owner = ruta.len() - 1 - pref.len() - suf.len();
-        let olen = owner.len().min(max_owner);
-        let mut pos = 0;
-        ruta[pos..pos + pref.len()].copy_from_slice(pref);
-        pos += pref.len();
-        ruta[pos..pos + olen].copy_from_slice(&owner[..olen]);
-        pos += olen;
-        ruta[pos..pos + suf.len()].copy_from_slice(suf);
-        pos += suf.len();
-        ruta[pos] = 0;
-
-        // SAFETY: `ruta` está terminada en NUL y pasamos modo `0o600` como tercer argumento variádico.
-        let nuevo = unsafe { open(ruta.as_ptr().cast(), O_RDWR_CREAT_CLOEXEC, 0o600 as c_uint) };
-        if nuevo >= 0 {
-            // SAFETY: `nuevo` es un descriptor válido abierto en lectura/escritura.
-            if unsafe { ftruncate(nuevo, (SES_N * AUDITINFO_LEN) as i64) } != 0 {
-                // SAFETY: `nuevo` es un descriptor abierto válido.
-                unsafe { close(nuevo) };
-                *fd = -1;
-            } else {
-                *fd = nuevo;
-            }
-        } else {
-            *fd = -1;
-        }
+    // SAFETY: cadena literal terminada en NUL; `getenv` devuelve NULL o cadena válida.
+    let owner_ptr = unsafe { getenv(c"TAHOE_PORTS_OWNER".as_ptr()) };
+    let mut cache = SES_FD.bloquear();
+    // Si abrimos `tahoe.x.sesiones` antes de que `port_ffi` fijara `TAHOE_PORTS_OWNER`
+    // (como ocurre en PID 1 `launchd`), reabrimos con el propietario real para compartir
+    // la misma tabla de sesiones de auditoría con los procesos hijos.
+    if cache.fd != -2 && (cache.con_owner || owner_ptr.is_null()) {
+        return cache.fd;
     }
-    *fd
+    if cache.fd >= 0 {
+        // SAFETY: descriptor abierto válido previamente guardado en `SES_FD`.
+        unsafe { close(cache.fd) };
+        cache.fd = -2;
+    }
+    let mut ruta = [0u8; 160];
+    let pref = b"/dev/shm/tahoe.";
+    let suf = b".sesiones";
+    let owner: &[u8] = if owner_ptr.is_null() {
+        b"x"
+    } else {
+        // SAFETY: `owner_ptr` es una cadena C válida del entorno.
+        unsafe { CStr::from_ptr(owner_ptr) }.to_bytes()
+    };
+    let max_owner = ruta.len() - 1 - pref.len() - suf.len();
+    let olen = owner.len().min(max_owner);
+    let mut pos = 0;
+    ruta[pos..pos + pref.len()].copy_from_slice(pref);
+    pos += pref.len();
+    ruta[pos..pos + olen].copy_from_slice(&owner[..olen]);
+    pos += olen;
+    ruta[pos..pos + suf.len()].copy_from_slice(suf);
+    pos += suf.len();
+    ruta[pos] = 0;
+
+    // SAFETY: `ruta` está terminada en NUL y pasamos modo `0o600` como tercer argumento variádico.
+    let nuevo = unsafe { open(ruta.as_ptr().cast(), O_RDWR_CREAT_CLOEXEC, 0o600 as c_uint) };
+    if nuevo >= 0 {
+        // SAFETY: `nuevo` es un descriptor válido abierto en lectura/escritura.
+        if unsafe { ftruncate(nuevo, (SES_N * AUDITINFO_LEN) as i64) } != 0 {
+            // SAFETY: `nuevo` es un descriptor abierto válido.
+            unsafe { close(nuevo) };
+            cache.fd = -1;
+            cache.con_owner = !owner_ptr.is_null();
+        } else {
+            cache.fd = nuevo;
+            cache.con_owner = !owner_ptr.is_null();
+        }
+    } else {
+        cache.fd = -1;
+        cache.con_owner = !owner_ptr.is_null();
+    }
+    cache.fd
 }
 
 fn ses_put(a: &[u8; AUDITINFO_LEN]) {
@@ -151,6 +172,18 @@ pub extern "C" fn cred_euid() -> u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn cred_egid() -> u32 {
     CRED.bloquear().egid
+}
+
+// SAFETY: símbolo único que coincide con `uint32_t cred_ruid(void)` en `tahoe.h`.
+#[unsafe(no_mangle)]
+pub extern "C" fn cred_ruid() -> u32 {
+    CRED.bloquear().ruid
+}
+
+// SAFETY: símbolo único que coincide con `uint32_t cred_rgid(void)` en `tahoe.h`.
+#[unsafe(no_mangle)]
+pub extern "C" fn cred_rgid() -> u32 {
+    CRED.bloquear().rgid
 }
 
 // SAFETY: símbolo único que coincide con `void cred_spawn_session(uint32_t)` en `tahoe.h`.
@@ -472,12 +505,17 @@ pub extern "C" fn emu_cred_init() {
         CRED.bloquear().cargar_env(bytes);
     }
 
-    let (asid, mine) = {
-        let g = CRED.bloquear();
-        (g.au_asid, g.codificar_auditinfo(true))
-    };
-    if ses_get(asid).is_none() {
-        ses_put(&mine);
+    // Registrar la sesión inicial en `/dev/shm/tahoe.<owner>.sesiones` sólo cuando ya
+    // existe `TAHOE_PORTS_OWNER` (evita crear un archivo huérfano `tahoe.x.sesiones` en PID 1
+    // antes de que `port_ffi` inicialice el propietario de la sesión).
+    if unsafe { !getenv(c"TAHOE_PORTS_OWNER".as_ptr()).is_null() } {
+        let (asid, mine) = {
+            let g = CRED.bloquear();
+            (g.au_asid, g.codificar_auditinfo(true))
+        };
+        if ses_get(asid).is_none() {
+            ses_put(&mine);
+        }
     }
 
     // SAFETY: `reg_bsd` registra manejadores con la firma `EmuFn` durante la inicialización.

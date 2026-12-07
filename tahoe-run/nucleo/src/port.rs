@@ -25,19 +25,19 @@ pub const MAXPORTS: usize = 32768;
 pub const NBUCKET: usize = 32768;
 pub const MAXMSG: usize = 4096;
 pub const MSGSZ: usize = 64 * 1024;
-pub const MSLOT_DATA: usize = MSGSZ - 40;
+pub const MSLOT_DATA: usize = MSGSZ - 48;
 pub const MAXSO: usize = 4096;
 pub const MAXDN: usize = 4096;
-pub const MAXSP: usize = 1024;
-pub const MAXPROC: usize = 1024;
+pub const MAXSP: usize = 8192;
+pub const MAXPROC: usize = 2048;
 pub const MAXSH: usize = 32768;
-pub const MAXKOBJ: usize = 4096;
-pub const MAXRMAP: usize = 512;
-pub const MAXEXECW: usize = 1024;
-pub const MAXMER: usize = 4096;
+pub const MAXKOBJ: usize = 8192;
+pub const MAXRMAP: usize = 8192;
+pub const MAXEXECW: usize = 2048;
+pub const MAXMER: usize = 8192;
 
 pub const RMAP_BASE: u64 = 0x5000_0000_0000;
-pub const RMAP_SIZE: u64 = 0x0001_0000_0000;
+pub const RMAP_SIZE: u64 = 0x0010_0000_0000;
 pub const VFSWATCH_TARGET: i32 = -2;
 
 pub const SHM_MAGIC: u32 = 0x7a11_0002;
@@ -538,6 +538,37 @@ pub fn formatear_nombre_socket_aviso(tag: &[u8], name: u32, rpid: i32, out: &mut
     pos
 }
 
+
+/// Valor vacío para una ranura local de socket de aviso (sin puerto ni descriptor).
+pub const LOCAL_SOCK_VACIO: u64 = 0xffff_ffff;
+
+/// Empaqueta `(puerto, fd)` en un `u64` atómico para `LOCAL_SOCK`.
+/// Un `fd < 0` o `port == 0` se normaliza a `LOCAL_SOCK_VACIO`.
+pub fn empaquetar_sock_local(port: u32, fd: i32) -> u64 {
+    if port == 0 || fd < 0 {
+        return LOCAL_SOCK_VACIO;
+    }
+    ((port as u64) << 32) | ((fd as u32) as u64)
+}
+
+/// Extrae `(puerto, fd)` de una entrada de `LOCAL_SOCK`. Si la ranura está vacía
+/// devuelve `(0, -1)`.
+pub fn desempaquetar_sock_local(v: u64) -> (u32, i32) {
+    let port = (v >> 32) as u32;
+    let fd = (v as u32) as i32;
+    if port == 0 || fd < 0 {
+        (0, -1)
+    } else {
+        (port, fd)
+    }
+}
+
+/// Devuelve el descriptor local solo si pertenece exactamente al puerto `esperado`.
+pub fn sock_local_para_puerto(v: u64, esperado: u32) -> i32 {
+    let (port, fd) = desempaquetar_sock_local(v);
+    if esperado != 0 && port == esperado { fd } else { -1 }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -675,5 +706,18 @@ mod tests {
         assert!(!archivo_shm_del_arranque(b"tahoe-tsc-hz", tag));
         assert!(!archivo_shm_del_arranque(b"tahoe-mach-trace", tag));
         assert!(!archivo_shm_del_arranque(b"tahoe.6b0a41b81a24bb68.fid", b""));
+    }
+
+    #[test]
+    fn sock_local_detecta_reuso_de_ranura() {
+        assert_eq!(desempaquetar_sock_local(LOCAL_SOCK_VACIO), (0, -1));
+        assert_eq!(sock_local_para_puerto(LOCAL_SOCK_VACIO, 0x4b3803), -1);
+        let packed = empaquetar_sock_local(0x3a0003, 10412);
+        assert_eq!(desempaquetar_sock_local(packed), (0x3a0003, 10412));
+        assert_eq!(sock_local_para_puerto(packed, 0x3a0003), 10412);
+        // Si la ranura de la tabla compartida se recicla para otro puerto, no debe reutilizar el fd viejo.
+        assert_eq!(sock_local_para_puerto(packed, 0x4b3803), -1);
+        assert_eq!(empaquetar_sock_local(0, 10412), LOCAL_SOCK_VACIO);
+        assert_eq!(empaquetar_sock_local(0x4b3803, -1), LOCAL_SOCK_VACIO);
     }
 }

@@ -113,6 +113,8 @@ extern "C" {
     fn cred_asid() -> u32;
     fn cred_euid() -> u32;
     fn cred_egid() -> u32;
+    fn cred_ruid() -> u32;
+    fn cred_rgid() -> u32;
     fn proc_dir(pid: c_int, out: *mut c_char, cap: usize) -> c_int;
     fn sem_create(value: c_int) -> u32;
     fn machsem_destroy(name: u32) -> c_int;
@@ -1767,7 +1769,7 @@ fn mig_task_info(req: &MachHdr, m: &[u8], r: &mut [u8]) -> usize {
     if flavor == 15 && cap >= 8 {
         // SAFETY: consulta credenciales del proceso actual.
         let mut tok: [u32; 8] = unsafe {
-            [cred_auid(), cred_euid(), cred_egid(), cred_euid(), cred_egid(), pid_actual() as u32, cred_asid(), 1]
+            [cred_auid(), cred_euid(), cred_egid(), cred_ruid(), cred_rgid(), pid_actual() as u32, cred_asid(), 1]
         };
         let mut ktype: c_int = 0;
         let mut kpid: i32 = 0;
@@ -2079,7 +2081,7 @@ pub unsafe extern "C" fn mach_rx_message(
     let tsize = mach_recepcion::tam_trailer(options);
     let mut m: *mut u8 = ptr::null_mut();
     let mut size: u32 = 0;
-    let mut snd: [u32; 5] = [0, 0, 0, u32::MAX, 0];
+    let mut snd: [u32; 7] = [0, 0, 0, u32::MAX, 0, 0, 0];
     let large = (options & 0x4) != 0;
     let lim = if cap > tsize { cap - tsize } else { 1 };
     // SAFETY: `port_receive` entrega un búfer `malloc` en `m` de `size` bytes cuando devuelve 0 o `TOO_LARGE`.

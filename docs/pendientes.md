@@ -2,17 +2,21 @@
 
 Lista de trabajo del macOS 26 completo sobre tahoe-run, en orden de prioridad. Se actualiza al cerrar o abrir tareas.
 
-**Estado documentado de la rama experimental: 28 de octubre de 2026.** Al integrarla en `main`, hay que volver a ejecutar las pruebas antes de considerar verificados estos avances.
+**Estado documentado de la rama experimental: 7 de diciembre de 2026.** Al integrarla en `main`, hay que volver a ejecutar las pruebas antes de considerar verificados estos avances.
 
 ## Por dónde seguir
-1. **Iniciar sesión y llegar al escritorio**: ya se puede escribir la contraseña en la pantalla de inicio de sesión
-   desde tahoe-view (teclado y ratón hechos). Siguiente: ver qué pasa tras iniciar sesión (Dock, Finder, escritorio).
-2. **`diskutil list` en la Recovery** se cuelga a veces (mucho menos tras arreglar los hilos de cola): mirar con
+1. **Metal 2 completo (Issue `#17`)**: los selectores de `tahoe-metal` ya tienen `0` avisos `sin implementar` en macOS 26.7.3 y los shaders `fixed_vert_lpf_gen`/`fixed_frag_lpf_cpf` traducen a SPIR-V; falta el soporte seguro de desplazamientos de storage buffer sin alinear (`2140`/`636`), `MTL_VISIBLE_FN_REF` (`custom_effect_fragment`), argument buffers y samplers constantes de 64 bits para renderizar el escritorio completo también bajo `TAHOE_METAL`.
+2. **`screencapture` nativo en sesión gráfica (`ScreenCaptureKit`/TCC)**: en la sesión `gui/501` ya llegan al escritorio `Dock`, `Finder`, `SystemUIServer` y `WallpaperAgent` con `pbcopy`/`pbpaste` operativo, pero `screencapture -x` devuelve `could not create image from display` en sesión desatendida; queda diagnosticar el permiso TCC / superficie de captura.
+3. **`diskutil list` en la Recovery** se cuelga a veces (mucho menos tras arreglar los hilos de cola): mirar con
    `tools/diag/discos.sh`.
-3. Lo demás, en la lista de abajo.
 
 
 ## Hecho recientemente
+- **Sesión gráfica completa hasta el Escritorio (`loginwindow` → `Dock` y `Finder`, Issue `#14`, validado en Colab en macOS 26.7.3 `25G342`):**
+  - **9 correcciones en `tahoe-run/nucleo` (`185/185` pruebas unitarias en `0,30 s`, 0 avisos nuevos):** `LOCAL_SOCK` empaquetando `(puerto, fd)` con limpieza en fork (`port.rs`/`port_ffi.rs`), `mach_vm_deallocate_trap(size == 0)` (`main_ffi.rs`), limpieza de variables heredadas `TAHOE_SP*`/`TAHOE_CRED=`/`TAHOE_REG=`/`TAHOE_SIGMASK=` y `PSPA_SPECIAL = 0` (`proc_ffi.rs`), protección contra salida prematura de `wq_main` (`runningboardd` sin `SIGSEGV`, `proc_ffi.rs`), separación de `ruid`/`rgid` en `audit_token_t`/`Mslot`/`Emisor` (`cred_ffi.rs`, `port.rs`, `mach_recepcion.rs`, `mach_ffi.rs`, `kqueue_ffi.rs`), reapertura de `SES_FD` al fijarse `TAHOE_PORTS_OWNER` (`auditon(A_GETSINFO_ADDR)` en `launchd`, `cred_ffi.rs`), ampliación de tablas compartidas (`MAXRMAP/MAXSP: 8192`, `RMAP_SIZE: 64 GiB`, `MAXKOBJ/MAXMER: 8192`, `MAXPROC/MAXEXECW: 2048`) con recuperación de `rmaps` muertos, `CS_OPS_VALIDATION_CATEGORY` (`csops(17)`, `cs.rs`/`cs_ffi.rs`: elimina 515 abortos `CodeSignatureError` de `secinit` y `UserAccountUpdater` sale `0`) y `__mac_syscall("Sandbox", 5/6)` (`sandbox_formatear_token` en `fs.rs`/`fs_ffi.rs`: elimina 118 abortos `invalid container extension` y 47 caídas de `WallpaperAgent`).
+  - **Preconfiguración sin MiniBuddy (`tools/preconfigurar.py`):** escribe `~/Library/Preferences/com.apple.SetupAssistant.plist`, `.AppleDiagnosticsSetupDone` y `~/.skipbuddy` para entrar directo al escritorio en el primer login.
+  - **Validación en vivo en macOS 26.7.3 (`25G342`) en modo CPU:** login HID (`tahoe123`) → sesión `gui/501` Aqua (`111` servicios activos, `bringup time = 5340 ms`) con **`WindowServer`**, **`loginwindow`**, **`Dock`**, **`Finder`**, **`SystemUIServer`** y **`WallpaperAgent`** vivos simultáneamente dibujando barra de menús, fondo degradado azul y Dock Liquid Glass completo (`1280×800`, PNG `74 330` bytes), `pbcopy`/`pbpaste` OK (`rc=0`), `Language Chooser` (`MainMenu.nib`) verificado intacto y `0` fugas en `/dev/shm`.
+  - **Selectores `tahoe-metal` y traductor `tahoe-gpu` (`TAHOE_METAL` en 26.7.3 completo):** añadidos `newFunctionWithDescriptor:error:`, `newHeapWithDescriptor:`, `allocatedSize`, `getGPUPriority`, `getBackgroundGPUPriority`, `setPurgeableState:`, `supportsSampleCount:`, `setVertexBufferOffset:atIndex:`, `setFragmentBufferOffset:atIndex:`, `memoryBarrierWithScope:afterStages:beforeStages:`, `setResponsibleProcess:`, `newLinearTextureWithDescriptor:offset:bytesPerRow:bytesPerImage:` y `heap` (`0` selectores `sin implementar` en `tahoe-metal.log`), además de `TV::PtrSel`, `air.point_coord` y `Select` de samplers en `tahoe-gpu` (`0` abortos `Metal failed to build render pipeline` en `WindowServer`, `0` fugas `/dev/shm`; ver [`validacion_escritorio.out`](../tools/colab/logs/validacion_escritorio.out)).
 - **Sistema y SDK de puentes Linux ↔ macOS (`TAHOE_OVERLAYS`, `tahoe-bridge/`, `tools/tahoe_bridge_srv.py`, `tools/nuevo-puente.py`, `limac bridge`):**
   - Overlays genéricos `TAHOE_OVERLAYS="ruta_guest=ruta_host[:...]"` en `tahoe-run/nucleo` (`fs.rs`, `fs_ffi.rs`, `proc_ffi.rs`): inyectan cualquier binario Mach-O, `.bundle` o `.driver` en macOS sin modificar la imagen ni recompilar el emulador, con entradas sintéticas en `getdirentries64` y `getattrlistbulk`.
   - SDK invitado 100 % Rust `no_std` y CLI Mach-O `/usr/local/bin/limac-bridge` (`tahoe-bridge/`, 21 KB compilados en 0,32 s sin Xcode/SDK), servidor Linux extensible `tools/tahoe_bridge_srv.py` (**portapapeles** Wayland/X11 ↔ macOS, **`open` → `xdg-open`** traduciendo `/Volumes/Linux`, **`notify-send`**, **`info`** y plugins Python en `~/.config/limac/bridges/*.py`), generador `tools/nuevo-puente.py` (`--tipo cli|plugin|hal|bundle`) y subcomando `limac bridge status|build|new|serve`.
@@ -139,8 +143,7 @@ Lista de trabajo del macOS 26 completo sobre tahoe-run, en orden de prioridad. S
    - Resueltos y verificados sin caídas en macOS 26.7.3: `screen`, `login`, `kgetcred`, `json_xs5.34`, `net-snmp-create-v3-user`, `package-stash-conflicts`, `java`, `javac`, `zprint`, `vpnd -h`, `snmptrapd -h`, `kextutil -h`, `kmutil --help`, `kill.d -h`.
 3. **Repetir el inventario completo** (`tools/inventario_total.sh`, 1167 programas) con todo lo arreglado
    (antes: 615 responden, 190 fallos del emulador).
-4. **Pantalla**: que WindowServer dibuje y se vea el escritorio (o el Asistente, si se deshace la preconfiguración);
-   fallo intermitente del nib de Language Chooser.
+4. **Pantalla y escritorio (resuelto en modo CPU, Issue `#14`)**: `WindowServer`, `loginwindow`, `Dock`, `Finder`, `SystemUIServer` y `WallpaperAgent` ya llegan al escritorio completo de macOS 26.7.3 (`1280×800`, barra de menús + Dock Liquid Glass + fondo, `111` servicios activos en `gui/501`); `Language Chooser` (`MainMenu.nib`) verificado intacto en 26.7.3. Falta replicar el render completo del escritorio también en modo `TAHOE_METAL` (punto 5.5).
 5. **Metal 2 sobre Vulkan (Rust)**. La GPU del PC (Intel HD 4400, Haswell, Vulkan 1.2 de Mesa `hasvk`) **alcanza para
    Metal 2 como lo tenían los Mac con Intel**: `tahoe-gpu informe` da 18 requisitos nativos, 8 emulables en el
    traductor de shaders (half, enteros de 64 y 16 bits, punteros, SIMD-group, texturas read_write...) y 4 que faltan,
@@ -179,9 +182,8 @@ Lista de trabajo del macOS 26 completo sobre tahoe-run, en orden de prioridad. S
       (`25G83`) con `WindowServer` componiendo fotogramas RGB reales en Vulkan (`llvmpipe`, `FbHdr.seq=8`, 180
       colores RGB únicos, 0 selectores `sin implementar`, `metalprobe render` `RC=0`, fallback CPU `useIOP=0`
       intacto y 0 fugas en `/dev/shm`; ver `tools/colab/logs/validacion_iopresentment.out`).
-   5. **Metal 2 completo**: lo que quede (argument buffers, samplers constantes de 64 bits, offsets de buffer sin
-      alinear, cull mode dinámico, profundidad/estarcido, MSAA...), y pruebas con apps.
-6. **Sesión gráfica**: con ella, `screencapture` y automatización UI de `osascript` (`pbcopy`/`pbpaste` ya funcionan de serie bajo `tools/macos-shell.sh --launchd` mediante auto-bootstrap de `com.apple.pboard.plist`).
+   5. **Metal 2 completo (Issue `#17`)**: los selectores faltantes de `tahoe-metal` en 26.7.3 (`newFunctionWithDescriptor:error:`, `newHeapWithDescriptor:`, `allocatedSize`, `getGPUPriority`, `getBackgroundGPUPriority` y 8 selectores adicionales) ya están implementados (`0` `sin implementar` en `tahoe-metal.log`) y `tahoe-gpu` traduce `fixed_vert_lpf_gen`/`fixed_frag_lpf_cpf` (`TV::PtrSel`, `air.point_coord`, `Select` de samplers) sin abortar `WindowServer`. Queda: offsets de storage buffer sin alinear (`2140`/`636`), `MTL_VISIBLE_FN_REF` (`custom_effect_fragment`), argument buffers, samplers constantes de 64 bits, cull mode dinámico, profundidad/estarcido, MSAA y pruebas con apps.
+6. **Utilidades de sesión gráfica**: la sesión Aqua `gui/501` y `pbcopy`/`pbpaste` ya funcionan (`rc=0`); `screencapture -x` devuelve `could not create image from display` en sesión desatendida de macOS 26 (TCC / `ScreenCaptureKit`; `tools/diag/captura.py` captura el framebuffer completo sin error). Queda diagnosticar `screencapture` nativo y automatización UI de `osascript`.
 7. **Servicios secundarios que aún se relanzan**: mobileassetd, softwareupdate, cryptexd, diskmanagementstartup, triald_system, cupsd (los `.plist` de `/Library/Preferences` ya se guardan completos tras implementar `fcntl F_PREALLOCATE`).
 8. **Sonido (salida resuelta, Issue `#16`)**: `tahoe-audio` (`TahoeAudio.driver`) + `tools/tahoe_audio_srv.py` ya entregan audio real de `coreaudiod` (`afplay`, AudioQueue, etc.) a PipeWire/PulseAudio/ALSA/WAV en Linux (48 kHz estéreo Float32). Opcional a futuro: entrada de micrófono (`SCOPE_INPUT`).
 9. **Detalles**:

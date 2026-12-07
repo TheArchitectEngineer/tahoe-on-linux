@@ -239,6 +239,15 @@ pub fn cs_status_flags(cd: &[u8], tiene_entitlements: bool) -> u32 {
     st
 }
 
+/// Categoría de validación para `CS_OPS_VALIDATION_CATEGORY` (operación 17 de `csops`).
+pub fn cs_validation_category(cd: Option<&[u8]>) -> u32 {
+    match cd.and_then(es_plataforma_apple) {
+        Some(true) => 1,  // CS_VALIDATION_CATEGORY_PLATFORM
+        Some(false) => 7, // CS_VALIDATION_CATEGORY_LOCAL_SIGNING
+        None => 10,       // CS_VALIDATION_CATEGORY_NONE
+    }
+}
+
 /// Extrae la cadena `identity` (`team_id == false`) o `teamID` (`team_id == true`) del
 /// `CodeDirectory`, incluyendo el terminador NUL.
 pub fn cs_cadena_cd(cd: &[u8], team_id: bool) -> Option<&[u8]> {
@@ -486,6 +495,8 @@ mod tests {
         assert_eq!(extraido, &cd);
         assert_eq!(extraer_blob_superblob(&sb, CS_WHOLE).unwrap().len(), 100);
         assert_eq!(es_plataforma_apple(extraido), Some(true));
+        assert_eq!(cs_validation_category(Some(extraido)), 1);
+        assert_eq!(cs_validation_category(None), 10);
         let st = cs_status_flags(extraido, true);
         assert_eq!(st, 0x0000_0001 | 0x2000_0000 | 0x10000 | 0x0400_0000 | 0x0200_0000 | 0x4000);
         assert_eq!(cs_cadena_cd(extraido, false), Some(b"com.apple.ls\0".as_slice()));

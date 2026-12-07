@@ -1297,6 +1297,61 @@ pub fn mwl_resolver_entrada(
 /// Selector `AMFI_SYSCALL_CHECK_DYLD_POLICY_SELF` de `__mac_syscall("AMFI", 90, arg)`.
 pub const AMFI_SYSCALL_CHECK_DYLD_POLICY_SELF: i32 = 90;
 
+/// Selectores de extensiones de `__mac_syscall("Sandbox", call, arg)`.
+pub const SANDBOX_SYSCALL_EXTENSION_ISSUE: i32 = 5;
+pub const SANDBOX_SYSCALL_EXTENSION_CONSUME: i32 = 6;
+
+/// Formatea un token de extensión de sandbox compatible con Darwin en `dst` (terminado en NUL)
+/// y devuelve el número de bytes escritos (incluyendo el NUL final).
+///
+/// Sin un token no vacío en `__mac_syscall("Sandbox", 5, arg)`, `containermanagerd`/`secinitd`
+/// devuelven cadenas vacías y `libsystem_secinit.dylib` aborta cada proceso en sandbox con
+/// `"Reply message: invalid container extension."`.
+#[must_use]
+pub fn sandbox_formatear_token(clase: &[u8], kind: u64, datos: &[u8], dst: &mut [u8]) -> usize {
+    if dst.is_empty() {
+        return 0;
+    }
+    let clase = if clase.is_empty() {
+        b"com.apple.app-sandbox.read-write".as_slice()
+    } else {
+        clase
+    };
+    let datos = if datos.is_empty() { b"/".as_slice() } else { datos };
+    let mut n = 0usize;
+    let max = dst.len() - 1;
+    let mut empujar = |src: &[u8]| {
+        let toma = src.len().min(max.saturating_sub(n));
+        dst[n..n + toma].copy_from_slice(&src[..toma]);
+        n += toma;
+    };
+    empujar(b"0000000000000000000000000000000000000000000000000000000000000000;00;00000000;00000000;00000000;0000000000000020;");
+    empujar(clase);
+    if kind == 0 {
+        empujar(b";01;01000007;0000000000000002;");
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let dlen = datos.len();
+        let mut hbuf = [0u8; 16];
+        let mut hi = hbuf.len();
+        let mut v = dlen;
+        loop {
+            hi -= 1;
+            hbuf[hi] = HEX[v & 0xf];
+            v >>= 4;
+            if v == 0 && hbuf.len() - hi >= 2 {
+                break;
+            }
+        }
+        empujar(&hbuf[hi..]);
+        empujar(b";");
+    } else {
+        empujar(b";");
+    }
+    empujar(datos);
+    dst[n] = 0;
+    n + 1
+}
+
 /// Bits de salida de `amfi_check_dyld_policy_self` (`dyld4::SyscallDelegate::amfiFlags`).
 pub const AMFI_DYLD_OUTPUT_ALLOW_AT_PATH: u64 = 1 << 0;
 pub const AMFI_DYLD_OUTPUT_ALLOW_PATH_VARS: u64 = 1 << 1;
@@ -1600,6 +1655,14 @@ mod tests {
         assert_eq!(indice_sysvol_en_host(b"/content/macos26/System/Volumes/DataExtra", r), None);
         assert_eq!(indice_sysvol_en_host(b"/content/macos26/usr/bin/clang", r), None);
         assert_eq!(indice_sysvol_en_host(b"/etc/hosts", r), None);
+
+        let mut tok = [0u8; 256];
+        let n = sandbox_formatear_token(b"com.apple.app-sandbox.read-write", 0, b"/Users/eduardo", &mut tok);
+        assert!(n > 80 && tok[n - 1] == 0);
+        assert!(core::str::from_utf8(&tok[..n - 1]).unwrap().ends_with(";0e;/Users/eduardo"));
+        let ng = sandbox_formatear_token(b"com.apple.mach", 3, b"com.apple.test", &mut tok);
+        assert!(ng > 80 && tok[ng - 1] == 0);
+        assert!(core::str::from_utf8(&tok[..ng - 1]).unwrap().ends_with(";com.apple.mach;com.apple.test"));
     }
 
     #[test]

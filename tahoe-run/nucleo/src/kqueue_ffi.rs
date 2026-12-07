@@ -508,7 +508,7 @@ fn knote_set_enabled(pool: &mut Pool<Knote>, idx: usize, en: bool) {
 fn proc_exec_pending(xport: u32) -> bool {
     let mut m: *mut u8 = ptr::null_mut();
     let mut sz = 0u32;
-    let mut snd = [0u32; 5];
+    let mut snd = [0u32; 7];
     // SAFETY: `port_receive` escribe un búfer asignado con `malloc` en `m` cuando devuelve 0.
     if unsafe { port_receive(xport, 0, &mut m, &mut sz, snd.as_mut_ptr(), 0, 0) } != 0 {
         return false;
@@ -1305,7 +1305,7 @@ fn do_kevent(
                 EVFILT_FS => {
                     let mut m: *mut u8 = ptr::null_mut();
                     let mut msz = 0u32;
-                    let mut snd = [0u32; 5];
+                    let mut snd = [0u32; 7];
                     // SAFETY: `port_receive` entrega un mensaje asignado con `malloc` al devolver 0.
                     if unsafe { port_receive(n.xport, 0, &mut m, &mut msz, snd.as_mut_ptr(), 0, 0) } != 0 {
                         continue;

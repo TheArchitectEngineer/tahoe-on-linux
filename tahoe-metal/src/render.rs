@@ -102,6 +102,7 @@ pub struct Textura {
     muestras: u64,
     uso: u64,
     almacen: u64,
+    purgeable: u64,
     superficie: Id,
     plano: u64,
     etiqueta: Id,
@@ -169,10 +170,16 @@ fn nueva_textura(desc: Id, superficie: Id, plano: u64) -> Id {
         return std::ptr::null_mut();
     }
     let superficie = retener(superficie);
-    crear(&clases_render().textura, Textura { id, tipo, formato, ancho, alto, prof: prof.max(1), niveles: niveles.max(1), capas: capas.max(1), muestras: muestras.max(1), uso, almacen, superficie, plano, etiqueta: std::ptr::null_mut() })
+    crear(&clases_render().textura, Textura { id, tipo, formato, ancho, alto, prof: prof.max(1), niveles: niveles.max(1), capas: capas.max(1), muestras: muestras.max(1), uso, almacen, purgeable: 2, superficie, plano, etiqueta: std::ptr::null_mut() })
 }
 
 extern "C-unwind" fn dev_textura(_this: Id, _cmd: Sel, desc: Id) -> Id {
+    nueva_textura(desc, std::ptr::null_mut(), 0)
+}
+extern "C-unwind" fn heap_textura(_this: Id, _cmd: Sel, desc: Id) -> Id {
+    nueva_textura(desc, std::ptr::null_mut(), 0)
+}
+extern "C-unwind" fn heap_textura_off(_this: Id, _cmd: Sel, desc: Id, _off: u64) -> Id {
     nueva_textura(desc, std::ptr::null_mut(), 0)
 }
 extern "C-unwind" fn buf_textura(this: Id, _cmd: Sel, desc: Id, offset: u64, bpr: u64) -> Id {
@@ -229,6 +236,38 @@ extern "C-unwind" fn tex_nil(_this: Id, _cmd: Sel) -> Id {
 }
 extern "C-unwind" fn tex_no(_this: Id, _cmd: Sel) -> Bool {
     0
+}
+
+fn bytes_por_pixel(formato: u64) -> u64 {
+    match formato {
+        1 | 10..=14 | 253 => 1,
+        20..=34 | 40..=43 => 2,
+        53..=94 | 252 | 255 => 4,
+        103..=115 | 260 => 8,
+        123..=125 => 16,
+        _ => 4,
+    }
+}
+
+extern "C-unwind" fn tex_allocated(this: Id, _cmd: Sel) -> u64 {
+    let Some(t) = estado::<Textura>(this) else { return 0 };
+    let base = t.ancho.max(1)
+        .saturating_mul(t.alto.max(1))
+        .saturating_mul(t.prof.max(1))
+        .saturating_mul(t.capas.max(1))
+        .saturating_mul(t.muestras.max(1))
+        .saturating_mul(bytes_por_pixel(t.formato));
+    let total = if t.niveles > 1 { base.saturating_add(base / 3) } else { base };
+    total.next_multiple_of(4096).max(4096)
+}
+
+extern "C-unwind" fn tex_purgeable(this: Id, _cmd: Sel, state: u64) -> u64 {
+    let Some(t) = estado::<Textura>(this) else { return 2 };
+    let prev = t.purgeable;
+    if state != 1 {
+        t.purgeable = if state == 4 { 4 } else { state.max(2) };
+    }
+    prev
 }
 
 fn subir(this: Id, r: MTLRegion, nivel: u64, capa: u64, p: *const u8, bpr: u64, bpi: u64) {
@@ -309,7 +348,7 @@ extern "C-unwind" fn dev_sampler(_this: Id, _cmd: Sel, d: Id) -> Id {
 /// MTLDataType y bytes.
 type Constantes = Vec<(u32, String, u32, Vec<u8>)>;
 static CONSTANTES: Mutex<Option<HashMap<usize, Constantes>>> = Mutex::new(None);
-static ORIGINALES: OnceLock<[usize; 3]> = OnceLock::new();
+static ORIGINALES: OnceLock<[usize; 4]> = OnceLock::new();
 
 /// Bytes de un valor de MTLDataType.
 fn tam_tipo(t: u64) -> usize {
@@ -363,6 +402,24 @@ extern "C-unwind" fn fc_rango(this: Id, cmd: Sel, p: *const u8, t: u64, r: clase
     }
 }
 
+extern "C-unwind" fn fc_copiar(this: Id, cmd: Sel, zona: *mut c_void) -> Id {
+    // SAFETY: copyWithZone: original de MTLFunctionConstantValuesInternal.
+    let res: Id = unsafe {
+        let f: extern "C-unwind" fn(Id, Sel, *mut c_void) -> Id = std::mem::transmute(ORIGINALES.get().unwrap()[3]);
+        f(this, cmd, zona)
+    };
+    if !res.is_null() {
+        if let Ok(mut g) = CONSTANTES.lock() {
+            if let Some(m) = g.as_mut() {
+                if let Some(v) = m.get(&(this as usize)).cloned() {
+                    m.insert(res as usize, v);
+                }
+            }
+        }
+    }
+    res
+}
+
 fn interceptar_constantes() {
     let cls = objc::clase("MTLFunctionConstantValuesInternal");
     if cls.is_null() {
@@ -372,15 +429,26 @@ fn interceptar_constantes() {
     // SAFETY: métodos existentes de esa clase; las nuevas implementaciones llaman a las originales.
     unsafe {
         let m = |s: &str| objc::class_getInstanceMethod(cls, objc::sel(s));
-        let (a, b, c) = (m("setConstantValue:type:atIndex:"), m("setConstantValue:type:withName:"), m("setConstantValues:type:withRange:"));
-        if a.is_null() || b.is_null() || c.is_null() {
+        let (a, b, c, d) = (
+            m("setConstantValue:type:atIndex:"),
+            m("setConstantValue:type:withName:"),
+            m("setConstantValues:type:withRange:"),
+            m("copyWithZone:"),
+        );
+        if a.is_null() || b.is_null() || c.is_null() || d.is_null() {
             registro("MTLFunctionConstantValuesInternal sin los métodos esperados");
             return;
         }
-        let _ = ORIGINALES.set([objc::method_getImplementation(a) as usize, objc::method_getImplementation(b) as usize, objc::method_getImplementation(c) as usize]);
+        let _ = ORIGINALES.set([
+            objc::method_getImplementation(a) as usize,
+            objc::method_getImplementation(b) as usize,
+            objc::method_getImplementation(c) as usize,
+            objc::method_getImplementation(d) as usize,
+        ]);
         objc::method_setImplementation(a, fc_indice as Imp);
         objc::method_setImplementation(b, fc_nombre as Imp);
         objc::method_setImplementation(c, fc_rango as Imp);
+        objc::method_setImplementation(d, fc_copiar as Imp);
     }
 }
 
@@ -412,6 +480,17 @@ extern "C-unwind" fn bib_funcion_constantes(this: Id, cmd: Sel, nombre: Id, valo
         fs.constantes = serializar_constantes(valores);
     }
     f
+}
+
+extern "C-unwind" fn bib_funcion_descriptor(this: Id, cmd: Sel, desc: Id, error: *mut Id) -> Id {
+    limpiar_error(error);
+    if desc.is_null() {
+        poner_error(error, "MTLFunctionDescriptor nulo");
+        return std::ptr::null_mut();
+    }
+    // SAFETY: desc es un MTLFunctionDescriptor (propiedades name y constantValues).
+    let (nombre, valores): (Id, Id) = unsafe { (objc::m0(desc, "name"), objc::m0(desc, "constantValues")) };
+    bib_funcion_constantes(this, cmd, nombre, valores, error)
 }
 
 // ------------------------------------------------------------------ pipeline de render
@@ -575,11 +654,36 @@ extern "C-unwind" fn ren_pipeline(this: Id, _cmd: Sel, p: Id) {
         o.u32(orden::PIPELINE_RENDER).u32(pl.id);
     }
 }
+static BUF_ETAPA: Mutex<[[u32; 32]; 2]> = Mutex::new([[0; 32]; 2]);
+
 fn buffer_etapa(this: Id, etapa: u32, b: Id, off: u64, idx: u64) {
     clases::retener_en_cb(this, b);
     if let (Some(o), Some(bu)) = (ordenes(this), estado::<clases::Buffer>(b)) {
         clases::sincronizar_buffer(bu);
+        if let Ok(mut m) = BUF_ETAPA.lock() {
+            if (etapa as usize) < 2 && (idx as usize) < 32 {
+                m[etapa as usize][idx as usize] = bu.id;
+            }
+        }
         o.u32(orden::BUFFER_ETAPA).u32(etapa).u32(idx as u32).u32(bu.id).u64(off);
+    }
+}
+fn buffer_offset_etapa(this: Id, etapa: u32, off: u64, idx: u64) {
+    let bid = BUF_ETAPA
+        .lock()
+        .ok()
+        .and_then(|m| {
+            if (etapa as usize) < 2 && (idx as usize) < 32 {
+                Some(m[etapa as usize][idx as usize])
+            } else {
+                None
+            }
+        })
+        .unwrap_or(0);
+    if bid != 0 {
+        if let Some(o) = ordenes(this) {
+            o.u32(orden::BUFFER_ETAPA).u32(etapa).u32(idx as u32).u32(bid).u64(off);
+        }
     }
 }
 fn bytes_etapa(this: Id, etapa: u32, p: *const u8, len: u64, idx: u64) {
@@ -606,6 +710,16 @@ extern "C-unwind" fn ren_vbuffer(this: Id, _cmd: Sel, b: Id, off: u64, i: u64) {
 }
 extern "C-unwind" fn ren_fbuffer(this: Id, _cmd: Sel, b: Id, off: u64, i: u64) {
     buffer_etapa(this, 1, b, off, i);
+}
+extern "C-unwind" fn ren_vbuffer_off(this: Id, _cmd: Sel, off: u64, i: u64) {
+    buffer_offset_etapa(this, 0, off, i);
+}
+extern "C-unwind" fn ren_fbuffer_off(this: Id, _cmd: Sel, off: u64, i: u64) {
+    buffer_offset_etapa(this, 1, off, i);
+}
+extern "C-unwind" fn ren_barrera(_this: Id, _cmd: Sel, _scope: u64, _after: u64, _before: u64) {}
+extern "C-unwind" fn buf_textura_lineal(this: Id, cmd: Sel, d: Id, off: u64, bpr: u64, _bpi: u64) -> Id {
+    buf_textura(this, cmd, d, off, bpr)
 }
 extern "C-unwind" fn ren_vbytes(this: Id, _cmd: Sel, p: *const u8, n: u64, i: u64) {
     bytes_etapa(this, 0, p, n, i);
@@ -778,6 +892,8 @@ pub fn registrar(dispositivo: Class) {
         ("sampleCount", tex_muestras as Imp, "Q@:"),
         ("usage", tex_uso as Imp, "Q@:"),
         ("storageMode", tex_almacen as Imp, "Q@:"),
+        ("allocatedSize", tex_allocated as Imp, "Q@:"),
+        ("setPurgeableState:", tex_purgeable as Imp, "Q@:Q"),
         ("iosurface", tex_superficie as Imp, "^v@:"),
         ("protectionOptions", clases::cero as Imp, "Q@:"),
         ("didModifyData", clases::nada as Imp, "v@:"),
@@ -785,6 +901,7 @@ pub fn registrar(dispositivo: Class) {
         ("iosurfacePlane", tex_plano as Imp, "Q@:"),
         ("parentTexture", tex_nil as Imp, "@@:"),
         ("buffer", tex_nil as Imp, "@@:"),
+        ("heap", tex_nil as Imp, "@@:"),
         ("rootResource", tex_nil as Imp, "@@:"),
         ("isFramebufferOnly", tex_no as Imp, "c@:"),
         ("replaceRegion:mipmapLevel:withBytes:bytesPerRow:", tex_reemplazar as Imp, "v@:{MTLRegion={MTLOrigin=QQQ}{MTLSize=QQQ}}Q^vQ"),
@@ -801,6 +918,9 @@ pub fn registrar(dispositivo: Class) {
         ("setRenderPipelineState:", ren_pipeline as Imp, "v@:@"),
         ("setVertexBuffer:offset:atIndex:", ren_vbuffer as Imp, "v@:@QQ"),
         ("setFragmentBuffer:offset:atIndex:", ren_fbuffer as Imp, "v@:@QQ"),
+        ("setVertexBufferOffset:atIndex:", ren_vbuffer_off as Imp, "v@:QQ"),
+        ("setFragmentBufferOffset:atIndex:", ren_fbuffer_off as Imp, "v@:QQ"),
+        ("memoryBarrierWithScope:afterStages:beforeStages:", ren_barrera as Imp, "v@:QQQ"),
         ("setVertexBytes:length:atIndex:", ren_vbytes as Imp, "v@:^vQQ"),
         ("setFragmentBytes:length:atIndex:", ren_fbytes as Imp, "v@:^vQQ"),
         ("setVertexTexture:atIndex:", ren_vtextura as Imp, "v@:@Q"),
@@ -845,6 +965,9 @@ pub fn registrar(dispositivo: Class) {
         objc::metodo(dispositivo, n, imp, t);
     }
     objc::metodo(clases::clases().biblioteca.cls, "newFunctionWithName:constantValues:error:", bib_funcion_constantes as Imp, "@@:@@^@");
+    objc::metodo(clases::clases().biblioteca.cls, "newFunctionWithDescriptor:error:", bib_funcion_descriptor as Imp, "@@:@^@");
+    objc::metodo(clases::clases().heap.cls, "newTextureWithDescriptor:", heap_textura as Imp, "@@:@");
+    objc::metodo(clases::clases().heap.cls, "newTextureWithDescriptor:offset:", heap_textura_off as Imp, "@@:@Q");
     let mut ds: Vec<Metodo> = Vec::new();
     etq(&mut ds, clases::etiqueta::<DepthStencil> as Imp, clases::poner_etiqueta::<DepthStencil> as Imp);
     let _ = CLASE_DS.set(nueva_clase("TahoeMTLDepthStencilState", &["MTLDepthStencilState"], &ds));
@@ -852,6 +975,7 @@ pub fn registrar(dispositivo: Class) {
     objc::metodo(clases::clases().cb.cls, "renderCommandEncoderWithDescriptor:", cb_render as Imp, "@@:@");
     objc::metodo(clases::clases().buffer.cls, "newTextureWithDescriptor:offset:bytesPerRow:", buf_textura as Imp, "@@:@QQ");
     objc::metodo(clases::clases().buffer.cls, "newTiledTextureWithDescriptor:offset:bytesPerRow:", buf_textura as Imp, "@@:@QQ");
+    objc::metodo(clases::clases().buffer.cls, "newLinearTextureWithDescriptor:offset:bytesPerRow:bytesPerImage:", buf_textura_lineal as Imp, "@@:@QQQ");
     objc::metodo(
         clases::clases().blit.cls,
         "copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:",

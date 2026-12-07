@@ -114,6 +114,15 @@ extern "C-unwind" fn biblioteca_url(_this: Id, _cmd: Sel, url: Id, error: *mut I
     let ruta = objc::texto(unsafe { objc::m0(url, "path") });
     biblioteca_ruta(&ruta, error)
 }
+extern "C-unwind" fn nuevo_heap(_this: Id, _cmd: Sel, desc: Id) -> Id {
+    clases::nuevo_heap(desc)
+}
+extern "C-unwind" fn soporta_muestras(_this: Id, _cmd: Sel, n: u64) -> Bool {
+    matches!(n, 1 | 2 | 4) as Bool
+}
+extern "C-unwind" fn soporta_amplificacion(_this: Id, _cmd: Sel, n: u64) -> Bool {
+    (n == 1) as Bool
+}
 extern "C-unwind" fn pipeline_funcion(_this: Id, _cmd: Sel, f: Id, error: *mut Id) -> Id {
     clases::nuevo_pipeline(f, error)
 }
@@ -261,8 +270,15 @@ extern "C" fn registrar() {
             ("newBufferWithLength:options:", nuevo_buffer as *const c_void, "@@:QQ"),
             ("newBufferWithBytes:length:options:", nuevo_buffer_datos as *const c_void, "@@:^vQQ"),
             ("newBufferWithBytesNoCopy:length:options:deallocator:", nuevo_buffer_sin_copia as *const c_void, "@@:^vQQ@?"),
+            ("newHeapWithDescriptor:", nuevo_heap as *const c_void, "@@:@"),
             ("supportPriorityBand", no as *const c_void, "c@:"),
             ("peerGroupID", clases::cero as *const c_void, "Q@:"),
+            ("location", clases::cero as *const c_void, "Q@:"),
+            ("locationNumber", clases::cero as *const c_void, "Q@:"),
+            ("maxTransferRate", clases::cero as *const c_void, "Q@:"),
+            ("isDepth24Stencil8PixelFormatSupported", no as *const c_void, "c@:"),
+            ("supportsSampleCount:", soporta_muestras as *const c_void, "c@:Q"),
+            ("supportsVertexAmplificationCount:", soporta_amplificacion as *const c_void, "c@:Q"),
             ("newLibraryWithData:error:", biblioteca_datos as *const c_void, "@@:@^@"),
             ("newLibraryWithFile:error:", biblioteca_archivo as *const c_void, "@@:@^@"),
             ("newLibraryWithURL:error:", biblioteca_url as *const c_void, "@@:@^@"),

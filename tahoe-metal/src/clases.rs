@@ -59,6 +59,7 @@ unsafe impl Sync for Clase {}
 pub struct Clases {
     pub cola: Clase,
     pub buffer: Clase,
+    pub heap: Clase,
     pub biblioteca: Clase,
     pub funcion: Clase,
     pub pipeline: Clase,
@@ -258,10 +259,15 @@ pub(crate) extern "C-unwind" fn poner_etiqueta<T: ConEtiqueta + Any>(this: Id, _
 pub(crate) extern "C-unwind" fn nada(_this: Id, _cmd: Sel) {}
 pub(crate) extern "C-unwind" fn nada1(_this: Id, _cmd: Sel, _a: Id) {}
 pub(crate) extern "C-unwind" fn nada_u(_this: Id, _cmd: Sel, _x: u64) {}
+pub(crate) extern "C-unwind" fn nulo(_this: Id, _cmd: Sel) -> Id {
+    std::ptr::null_mut()
+}
 
 // ------------------------------------------------------------------ cola
 
 pub struct Cola {
+    prio: u64,
+    bg_prio: u64,
     etiqueta: Id,
 }
 etiqueta_de!(Cola);
@@ -273,7 +279,38 @@ impl Drop for Cola {
 }
 
 pub fn nueva_cola() -> Id {
-    crear(&clases().cola, Cola { etiqueta: std::ptr::null_mut() })
+    crear(&clases().cola, Cola { prio: 2, bg_prio: 2, etiqueta: std::ptr::null_mut() })
+}
+
+extern "C-unwind" fn cola_get_prio(this: Id, _cmd: Sel) -> u64 {
+    estado::<Cola>(this).map(|c| c.prio).unwrap_or(2)
+}
+extern "C-unwind" fn cola_set_prio(this: Id, _cmd: Sel, p: u64) -> objc::Bool {
+    if let Some(c) = estado::<Cola>(this) {
+        c.prio = p;
+    }
+    1
+}
+extern "C-unwind" fn cola_set_prio_off(this: Id, _cmd: Sel, p: u64, _off: u16) -> objc::Bool {
+    if let Some(c) = estado::<Cola>(this) {
+        c.prio = p;
+    }
+    1
+}
+extern "C-unwind" fn cola_get_bg_prio(this: Id, _cmd: Sel) -> u64 {
+    estado::<Cola>(this).map(|c| c.bg_prio).unwrap_or(2)
+}
+extern "C-unwind" fn cola_set_bg_prio(this: Id, _cmd: Sel, p: u64) -> objc::Bool {
+    if let Some(c) = estado::<Cola>(this) {
+        c.bg_prio = p;
+    }
+    1
+}
+extern "C-unwind" fn cola_set_bg_prio_off(this: Id, _cmd: Sel, p: u64, _off: u16) -> objc::Bool {
+    if let Some(c) = estado::<Cola>(this) {
+        c.bg_prio = p;
+    }
+    1
 }
 
 extern "C-unwind" fn cola_command_buffer(this: Id, _cmd: Sel) -> Id {
@@ -291,6 +328,7 @@ pub struct Buffer {
     pub len: usize,
     proyectado: usize,
     opciones: u64,
+    purgeable: u64,
     externo: Option<(*mut c_void, *mut c_void)>,
     etiqueta: Id,
 }
@@ -354,7 +392,7 @@ pub fn nuevo_buffer(len: usize, opciones: u64, datos: Option<&[u8]>) -> Result<I
         unsafe { munmap(p, proyectado) };
         return Err(er);
     }
-    Ok(crear(&clases().buffer, Buffer { id, ptr, len, proyectado, opciones, externo: None, etiqueta: std::ptr::null_mut() }))
+    Ok(crear(&clases().buffer, Buffer { id, ptr, len, proyectado, opciones, purgeable: 2, externo: None, etiqueta: std::ptr::null_mut() }))
 }
 
 pub fn nuevo_buffer_sin_copia(orig: *mut c_void, len: usize, opciones: u64, dealloc: *mut c_void) -> Result<Id, String> {
@@ -401,7 +439,89 @@ extern "C-unwind" fn buffer_cache(this: Id, _cmd: Sel) -> u64 {
 extern "C-unwind" fn buffer_hazard(this: Id, _cmd: Sel) -> u64 {
     estado::<Buffer>(this).map(|b| (b.opciones >> 8) & 0x3).unwrap_or(0)
 }
+extern "C-unwind" fn buffer_purgeable(this: Id, _cmd: Sel, state: u64) -> u64 {
+    let Some(b) = estado::<Buffer>(this) else { return 2 };
+    let prev = b.purgeable;
+    if state != 1 {
+        b.purgeable = if state == 4 { 4 } else { state.max(2) };
+    }
+    prev
+}
 extern "C-unwind" fn buffer_modificado(_this: Id, _cmd: Sel, _r: NSRange) {}
+
+// ------------------------------------------------------------------ heap
+
+pub struct Heap {
+    tam: u64,
+    storage: u64,
+    cache: u64,
+    hazard: u64,
+    tipo: u64,
+    purgeable: u64,
+    etiqueta: Id,
+}
+etiqueta_de!(Heap);
+
+impl Drop for Heap {
+    fn drop(&mut self) {
+        soltar(self.etiqueta);
+    }
+}
+
+pub fn nuevo_heap(desc: Id) -> Id {
+    if desc.is_null() {
+        return std::ptr::null_mut();
+    }
+    // SAFETY: desc es un MTLHeapDescriptor.
+    let (tam, storage, cache, hazard, tipo): (u64, u64, u64, u64, u64) = unsafe {
+        (
+            objc::m0(desc, "size"),
+            objc::m0(desc, "storageMode"),
+            objc::m0(desc, "cpuCacheMode"),
+            objc::m0(desc, "hazardTrackingMode"),
+            objc::m0(desc, "type"),
+        )
+    };
+    crear(&clases().heap, Heap { tam: tam.max(4096), storage, cache, hazard, tipo, purgeable: 2, etiqueta: std::ptr::null_mut() })
+}
+
+extern "C-unwind" fn heap_size(this: Id, _cmd: Sel) -> u64 {
+    estado::<Heap>(this).map(|h| h.tam).unwrap_or(0)
+}
+extern "C-unwind" fn heap_storage(this: Id, _cmd: Sel) -> u64 {
+    estado::<Heap>(this).map(|h| h.storage).unwrap_or(0)
+}
+extern "C-unwind" fn heap_cache(this: Id, _cmd: Sel) -> u64 {
+    estado::<Heap>(this).map(|h| h.cache).unwrap_or(0)
+}
+extern "C-unwind" fn heap_hazard(this: Id, _cmd: Sel) -> u64 {
+    estado::<Heap>(this).map(|h| h.hazard).unwrap_or(0)
+}
+extern "C-unwind" fn heap_opciones(this: Id, _cmd: Sel) -> u64 {
+    estado::<Heap>(this)
+        .map(|h| (h.cache & 0xf) | ((h.storage & 0xf) << 4) | ((h.hazard & 0x3) << 8))
+        .unwrap_or(0)
+}
+extern "C-unwind" fn heap_tipo(this: Id, _cmd: Sel) -> u64 {
+    estado::<Heap>(this).map(|h| h.tipo).unwrap_or(0)
+}
+extern "C-unwind" fn heap_max_avail(this: Id, _cmd: Sel, _align: u64) -> u64 {
+    estado::<Heap>(this).map(|h| h.tam).unwrap_or(0)
+}
+extern "C-unwind" fn heap_purgeable(this: Id, _cmd: Sel, state: u64) -> u64 {
+    let Some(h) = estado::<Heap>(this) else { return 2 };
+    let prev = h.purgeable;
+    if state != 1 {
+        h.purgeable = if state == 4 { 4 } else { state.max(2) };
+    }
+    prev
+}
+extern "C-unwind" fn heap_nuevo_buffer(_this: Id, _cmd: Sel, len: u64, opciones: u64) -> Id {
+    nuevo_buffer(len as usize, opciones, None).unwrap_or(std::ptr::null_mut())
+}
+extern "C-unwind" fn heap_nuevo_buffer_off(_this: Id, _cmd: Sel, len: u64, opciones: u64, _off: u64) -> Id {
+    nuevo_buffer(len as usize, opciones, None).unwrap_or(std::ptr::null_mut())
+}
 
 // ------------------------------------------------------------------ biblioteca y funciones
 
@@ -782,7 +902,12 @@ pub fn registrar() {
         ("insertDebugCaptureBoundary", nada as Imp, "v@:"),
         ("setCompletionQueue:", nada1 as Imp, "v@:@"),
         ("setSubmissionQueue:", nada1 as Imp, "v@:@"),
-        ("setGPUPriority:", nada_u as Imp, "v@:Q"),
+        ("getGPUPriority", cola_get_prio as Imp, "Q@:"),
+        ("setGPUPriority:", cola_set_prio as Imp, "c@:Q"),
+        ("setGPUPriority:offset:", cola_set_prio_off as Imp, "c@:QS"),
+        ("getBackgroundGPUPriority", cola_get_bg_prio as Imp, "Q@:"),
+        ("setBackgroundGPUPriority:", cola_set_bg_prio as Imp, "c@:Q"),
+        ("setBackgroundGPUPriority:offset:", cola_set_bg_prio_off as Imp, "c@:QS"),
     ];
     comunes(&mut cola);
     etiquetas!(cola, Cola);
@@ -795,10 +920,29 @@ pub fn registrar() {
         ("storageMode", buffer_storage as Imp, "Q@:"),
         ("cpuCacheMode", buffer_cache as Imp, "Q@:"),
         ("hazardTrackingMode", buffer_hazard as Imp, "Q@:"),
+        ("setPurgeableState:", buffer_purgeable as Imp, "Q@:Q"),
         ("didModifyRange:", buffer_modificado as Imp, "v@:{_NSRange=QQ}"),
+        ("setResponsibleProcess:", nada_u as Imp, "v@:i"),
+        ("heap", nulo as Imp, "@@:"),
     ];
     comunes(&mut buffer);
     etiquetas!(buffer, Buffer);
+    let mut heap: Vec<Metodo> = vec![
+        ("size", heap_size as Imp, "Q@:"),
+        ("usedSize", cero as Imp, "Q@:"),
+        ("currentAllocatedSize", heap_size as Imp, "Q@:"),
+        ("storageMode", heap_storage as Imp, "Q@:"),
+        ("cpuCacheMode", heap_cache as Imp, "Q@:"),
+        ("hazardTrackingMode", heap_hazard as Imp, "Q@:"),
+        ("resourceOptions", heap_opciones as Imp, "Q@:"),
+        ("type", heap_tipo as Imp, "Q@:"),
+        ("maxAvailableSizeWithAlignment:", heap_max_avail as Imp, "Q@:Q"),
+        ("setPurgeableState:", heap_purgeable as Imp, "Q@:Q"),
+        ("newBufferWithLength:options:", heap_nuevo_buffer as Imp, "@@:QQ"),
+        ("newBufferWithLength:options:offset:", heap_nuevo_buffer_off as Imp, "@@:QQQ"),
+    ];
+    comunes(&mut heap);
+    etiquetas!(heap, Heap);
     let mut biblioteca: Vec<Metodo> = vec![
         ("newFunctionWithName:", biblioteca_funcion as Imp, "@@:@"),
         ("functionNames", biblioteca_nombres as Imp, "@@:"),
@@ -866,6 +1010,7 @@ pub fn registrar() {
     let c = Clases {
         cola: nueva_clase("TahoeMTLCommandQueue", &["MTLCommandQueue"], &cola),
         buffer: nueva_clase("TahoeMTLBuffer", &["MTLBuffer"], &buffer),
+        heap: nueva_clase("TahoeMTLHeap", &["MTLHeap"], &heap),
         biblioteca: nueva_clase("TahoeMTLLibrary", &["MTLLibrary"], &biblioteca),
         funcion: nueva_clase("TahoeMTLFunction", &["MTLFunction"], &funcion),
         pipeline: nueva_clase("TahoeMTLComputePipelineState", &["MTLComputePipelineState"], &pipeline),

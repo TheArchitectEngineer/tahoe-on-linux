@@ -3616,10 +3616,17 @@ fn exec_common(
         // El invitado no decide qué proceso es responsable de borrar la región.
         // Una reserva fallida en `read_strv` puede dejar una entrada nula.
         // SAFETY: toda entrada no nula es una cadena propia NUL-terminada.
-        if entrada.is_null()
-            || unsafe { CStr::from_ptr(entrada) }
-                .to_bytes()
-                .starts_with(b"TAHOE_PORTS_CREATOR_PID=")
+        let bs = if entrada.is_null() {
+            &[][..]
+        } else {
+            unsafe { CStr::from_ptr(entrada) }.to_bytes()
+        };
+        if bs.is_empty()
+            || bs.starts_with(b"TAHOE_PORTS_CREATOR_PID=")
+            || bs.starts_with(b"TAHOE_SP")
+            || bs.starts_with(b"TAHOE_REG=")
+            || bs.starts_with(b"TAHOE_CRED=")
+            || bs.starts_with(b"TAHOE_SIGMASK=")
         {
             continue;
         }
@@ -3934,7 +3941,9 @@ unsafe extern "C" fn bsd_posix_spawn(c: *mut Ctx) -> c_long {
                 let act0 = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]);
                 let act2 = u32::from_le_bytes([raw[8], raw[9], raw[10], raw[11]]);
                 let act5 = u32::from_le_bytes([raw[20], raw[21], raw[22], raw[23]]);
-                if act0 == 1 && cfg.special_n < 8 {
+                // En XNU `bsd/sys/spawn_internal.h`: PSPA_SPECIAL = 0 (`posix_spawnattr_setspecialport_np`),
+                // PSPA_EXCEPTION = 1, PSPA_AU_SESSION = 2, PSPA_IMP_WATCHPORTS = 3.
+                if act0 == 0 && act5 < 8 && act2 != 0 && cfg.special_n < 8 {
                     let mut d1 = [0u8; 20];
                     let mut d2 = [0u8; 20];
                     copiar_cstr(
@@ -4496,7 +4505,7 @@ fn wl_defer_owned_locked(g: &mut WlGlobal, w: *mut WlStateNode) {
     candado::avisar(&WL_OWNER_CV);
 }
 
-fn wq_run_job(jp: &WqJob, base: *mut u8, psize: usize, first: bool, exit_thread: bool) {
+fn wq_run_job(jp: &WqJob, base: *mut u8, psize: usize, first: bool, exit_thread: bool) -> bool {
     let mut kqid = jp.kqid;
     let mut workloop = jp.workloop;
     let has_req = jp.has_req;
@@ -4587,7 +4596,7 @@ fn wq_run_job(jp: &WqJob, base: *mut u8, psize: usize, first: bool, exit_thread:
                     candado::avisar(&WL_CV);
                     drop(g);
                     ts.my_workloop = 0;
-                    return;
+                    return false;
                 }
                 // SAFETY: desplaza los `nev - 1` eventos kqueue restantes y deja pendiente la petición.
                 unsafe {
@@ -4625,7 +4634,7 @@ fn wq_run_job(jp: &WqJob, base: *mut u8, psize: usize, first: bool, exit_thread:
                 if nev == 0 {
                     ts.my_workloop = 0;
                     wl_finished(kqid);
-                    return;
+                    return false;
                 }
             }
         }
@@ -4694,6 +4703,7 @@ fn wq_run_job(jp: &WqJob, base: *mut u8, psize: usize, first: bool, exit_thread:
         // SAFETY: formato literal.
         unsafe { logf_(c"    THR <%d:%ld> fin del trabajo\n".as_ptr(), pid_actual(), tid_actual()) };
     }
+    true
 }
 
 unsafe extern "C" fn wq_main(p: *mut c_void) -> *mut c_void {
@@ -4721,8 +4731,9 @@ unsafe extern "C" fn wq_main(p: *mut c_void) -> *mut c_void {
     loop {
         // SAFETY: `job` válido.
         let job_ref = unsafe { &*job };
-        wq_run_job(job_ref, base, psize, first_use, false);
-        first_use = false;
+        if wq_run_job(job_ref, base, psize, first_use, false) {
+            first_use = false;
+        }
         // SAFETY: libera datos pre-drenados y el descriptor `job`.
         unsafe {
             if !(*job).pdata.is_null() {
@@ -4781,7 +4792,9 @@ unsafe extern "C" fn wq_main(p: *mut c_void) -> *mut c_void {
         pdata: ptr::null_mut(),
         next: ptr::null_mut(),
     };
-    wq_run_job(&bye, base, psize, false, true);
+    if !first_use {
+        let _ = wq_run_job(&bye, base, psize, false, true);
+    }
     // SAFETY: limpia hilo y desmapea pila.
     unsafe {
         guest_thread_done();

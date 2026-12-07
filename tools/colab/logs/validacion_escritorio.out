@@ -1,0 +1,178 @@
+=== VALIDACION ISSUE #14: SESION GRAFICA COMPLETA HASTA EL ESCRITORIO (macOS 26.7.3 25G342) ===
+Entorno Colab: desktop14 (CPU x86_64 High-RAM ~51 GiB, Vulkan llvmpipe LLVM 20.1.2, macOS 26.7.3 25G342 completo + Cryptexes OS/App)
+
+=== 1. PRUEBAS UNITARIAS LOCALES (tahoe-run/nucleo: cargo test --lib) ===
+running 185 tests
+test result: ok. 185 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.30s
+(17 warnings preexistentes de suspicious_runtime_symbol_definitions en read/write; 0 nuevos)
+
+=== 2. SESION GRAFICA COMPLETA CPU (loginwindow -> SecurityAgent -> gui/501 -> Dock, Finder, SystemUIServer, WallpaperAgent) ===
+=== BINARIOS ===
+  tahoe-run: 11054936 bytes | sha256=3bfe2b0fb91144e8f47f3b05b0115bc00b7860394c355dad61cd3648c1516e01
+  tahoe-gpu: 2739224 bytes | sha256=ae4b69eb184687f7e162f2d933b2501629348e2e60a2e5f563006f80be0e60cd
+  TahoeMetal: 623864 bytes | sha256=cbcb093aadb7558647ccd86fa658b2115a1be0ba949773a72820a530508bf87a
+[host] login screen drawn=True at +27.5s
+[host] attempt 1: box_diff=1364 full_diff=1445
+[host] password submitted!
+[host] +005s WS=[275](True) LW=[412](True) Dock=[](False) Finder=[](False) SUIS=[](False) WP=[](False) diff=17657 sz=3596
+[host] +010s WS=[275](True) LW=[412](True) Dock=[](False) Finder=[](False) SUIS=[](False) WP=[](False) diff=17652 sz=3595
+[host] +015s WS=[275](True) LW=[412](True) Dock=[](False) Finder=[](False) SUIS=[](False) WP=[](False) diff=17662 sz=3933
+[host] +020s WS=[275](True) LW=[412](True) Dock=[](False) Finder=[](False) SUIS=[](False) WP=[](False) diff=17661 sz=3912
+[host] +025s WS=[275](True) LW=[412](True) Dock=[](False) Finder=[](False) SUIS=[](False) WP=[](False) diff=17662 sz=3937
+[host] +030s WS=[275](True) LW=[412](True) Dock=[18369](True) Finder=[18440](True) SUIS=[18423](True) WP=[](False) diff=17654 sz=4164
+[host] +035s WS=[275](True) LW=[412](True) Dock=[18369](True) Finder=[18440](True) SUIS=[18423](True) WP=[](False) diff=17662 sz=3942
+[host] +040s WS=[275](True) LW=[412](True) Dock=[18369](True) Finder=[18440](True) SUIS=[18423](True) WP=[](False) diff=17661 sz=3948
+[host] +045s WS=[275](True) LW=[412](True) Dock=[18369](True) Finder=[18440](True) SUIS=[18423](True) WP=[](False) diff=17614 sz=3386
+[host] +050s WS=[275](True) LW=[412](True) Dock=[18369](True) Finder=[18440](True) SUIS=[18423](True) WP=[26026](True) diff=1015795 sz=5885
+[host] +055s WS=[275](True) LW=[412](True) Dock=[18369](True) Finder=[18440](True) SUIS=[18423](True) WP=[26026](True) diff=1015793 sz=5302
+[host] +060s WS=[275](True) LW=[412](True) Dock=[18369](True) Finder=[18440](True) SUIS=[18423](True) WP=[26026](True) diff=1015793 sz=52417
+[host] +065s WS=[275](True) LW=[412](True) Dock=[18369](True) Finder=[18440](True) SUIS=[18423](True) WP=[26026](True) diff=1020098 sz=74330
+[host] +070s WS=[275](True) LW=[412](True) Dock=[18369](True) Finder=[18440](True) SUIS=[18423](True) WP=[26026](True) diff=1020098 sz=74312
+[host] +075s WS=[275](True) LW=[412](True) Dock=[18369](True) Finder=[18440](True) SUIS=[18423](True) WP=[26026](True) diff=207192 sz=68105
+[host] +080s WS=[275](True) LW=[412](True) Dock=[18369](True) Finder=[18440](True) SUIS=[18423](True) WP=[26026](True) diff=207192 sz=68085
+launchd arrancado (pid 1145364 en Linux); esperando 5 s a los servicios...
+=== SW_VERS ===
+ProductName:		macOS
+ProductVersion:		26.7.3
+BuildVersion:		25G342
+=== LANGUAGE_CHOOSER_NIB ===
+drwxr-xr-x  2 root  wheel  4096 Dec  7 13:20 /System/Library/CoreServices/Language Chooser.app/Contents/Resources/MainMenu.nib
+=== LAUNCHCTL_GUI_501 ===
+gui/501 = {
+	type = login
+	handle = 100412
+	active count = 414
+	service count = 413
+	active service count = 111
+	creator = loginwindow[412]
+	creator euid = 0
+	session = Aqua
+	endpoint destination = com.apple.xpc.launchd.domain.user.501
+	auxiliary bootstrapper = com.apple.xpc.otherbsd (complete)
+	security context = {
+		uid = 501
+		asid = 100412
+	}
+
+	bringup time = 5340 ms
+	death port = 0xd7003
+
+	environment = {
+		SSH_AUTH_SOCK => /var/run/com.apple.launchd.jvPOEFkYNK/Listeners
+	}
+
+	services = {
+		       0      - 	com.apple.enhancedloggingd
+		       0      - 	com.apple.SafariHistoryServiceAgent
+		       0      - 	com.apple.sidecar-display-agent
+		       0      - 	com.apple.geoanalyticsd
+		       0      - 	com.apple.synapse.contentlinkingd
+		   31649      1 	com.apple.chronod
+=== GUI_501_KEY_SERVICES ===
+/bin/bash: line 12: grep: command not found
+=== PBCOPY_PBPASTE ===
+pbpaste=LiMac Desktop Session 26.7.3 OK
+pbcopy_rc=0
+=== SCREENCAPTURE ===
+could not create image from display
+screencapture_sudo_rc=0
+ls: /private/tmp/sc_test.png: No such file or directory
+/private/tmp/sc_test.png: cannot open `/private/tmp/sc_test.png' (No such file or directory)
+=== END_GUEST ===
+
+=== SHM_FUGAS ===
+Procesos tahoe-run: 0  PSS_total=0.0 MB  VmRSS_suma=0.0 MB  sesiones_activas=0
+/dev/shm activos:      0 archivos | real=    0.0 MB | aparente=     0.0 MB
+/dev/shm huérfanos:    0 archivos | real=    0.0 MB | aparente=     0.0 MB
+  rc= 0
+
+=== 3. MODO TAHOE_METAL SOBRE VULKAN (llvmpipe, macOS 26.7.3 completo) ===
+[host] METAL login screen drawn=False at +95.6s
+launchd arrancado (pid 977649 en Linux); esperando 5 s a los servicios...
+=== LAUNCHCTL_GUI_501_METAL ===
+Bad request.
+Could not find domain for user gui: 501
+=== PS_METAL ===
+  276     1     0 Rs   /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer
+  460     1     0 Ss   /System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow
+  473     1     0 Ss   /usr/libexec/runningboardd
+=== PBCOPY_PBPASTE_METAL ===
+pbpaste=LiMac Metal Desktop 26.7.3 OK
+pbcopy_rc=0
+=== SCREENCAPTURE_METAL ===
+could not create image from display
+screencapture_rc=1
+ls: /private/tmp/sc_metal.png: No such file or directory
+/private/tmp/sc_metal.png: cannot open `/private/tmp/sc_metal.png' (No such file or directory)
+=== END_GUEST ===
+
+=== TAHOE-METAL.LOG ===
+total lines: 210
+unimpl/err lines: 114
+  tahoe-metal[276]: error: desplazamiento 2140 del buffer 0 sin alinear (aún sin soporte)
+  tahoe-metal[276]: error: desplazamiento 636 del buffer 2 sin alinear (aún sin soporte)
+  tahoe-metal[6343]: error: falta la textura 0
+  tahoe-metal[6343]: error: pipeline de render: custom_effect_fragment: llamada a custom_fn.MTL_VISIBLE_FN_REF (en Call { fnty: 70, callee: 49, args: [114, 141, 186, 116, 117, 118, 119] })
+  [head] tahoe-metal[276]: TahoeMTLDevice registrada (madre _MTLDevice)
+  [head] tahoe-metal[276]: -[TahoeMTLDevice initWithAcceleratorPort:0x2ce003]
+  [head] tahoe-metal[276]: conectado al servidor de GPU: Info { version: 1, nombre: "Tahoe GPU (llvmpipe (LLVM 20.1.2, 256 bits))", registry_id: 281496451547136, max_buffer: 268435456, max_hilos_grupo: 1024, memoria_grupo: 32768, ancho_simd: 32 }; registryID 0x1000002e0
+  [head] tahoe-metal[276]:   -> 0x7bffd1322500
+  [head] tahoe-metal[276]: _setAcceleratorService:0x60000170ee40
+  [head] tahoe-metal[106]: TahoeMTLDevice registrada (madre _MTLDevice)
+  [head] tahoe-metal[106]: -[TahoeMTLDevice initWithAcceleratorPort:0x7bdb03]
+  [head] tahoe-metal[106]: conectado al servidor de GPU: Info { version: 1, nombre: "Tahoe GPU (llvmpipe (LLVM 20.1.2, 256 bits))", registry_id: 281496451547136, max_buffer: 268435456, max_hilos_grupo: 1024, memoria_grupo: 32768, ancho_simd: 32 }; registryID 0x1000002e0
+  [head] tahoe-metal[106]:   -> 0x7e6dcd42b0b0
+  [head] tahoe-metal[106]: _setAcceleratorService:0x600001735100
+  [head] tahoe-metal[6343]: TahoeMTLDevice registrada (madre _MTLDevice)
+  [head] tahoe-metal[6343]: -[TahoeMTLDevice initWithAcceleratorPort:0x8ba003]
+  [head] tahoe-metal[6343]: conectado al servidor de GPU: Info { version: 1, nombre: "Tahoe GPU (llvmpipe (LLVM 20.1.2, 256 bits))", registry_id: 281496451547136, max_buffer: 268435456, max_hilos_grupo: 1024, memoria_grupo: 32768, ancho_simd: 32 }; registryID 0x1000002e0
+  [head] tahoe-metal[6343]:   -> 0x7f2dbb31f2d0
+  [head] tahoe-metal[6343]: _setAcceleratorService:0x600001721400
+  [head] tahoe-metal[276]: command buffer: desplazamiento 2140 del buffer 0 sin alinear (aún sin soporte)
+  [head] tahoe-metal[276]: error: desplazamiento 2140 del buffer 0 sin alinear (aún sin soporte)
+  [head] tahoe-metal[276]: command buffer: desplazamiento 636 del buffer 2 sin alinear (aún sin soporte)
+  [head] tahoe-metal[276]: error: desplazamiento 636 del buffer 2 sin alinear (aún sin soporte)
+  [head] tahoe-metal[276]: command buffer: desplazamiento 636 del buffer 2 sin alinear (aún sin soporte)
+  [head] tahoe-metal[276]: error: desplazamiento 636 del buffer 2 sin alinear (aún sin soporte)
+  [head] tahoe-metal[276]: command buffer: desplazamiento 636 del buffer 2 sin alinear (aún sin soporte)
+  [head] tahoe-metal[276]: error: desplazamiento 636 del buffer 2 sin alinear (aún sin soporte)
+  [head] tahoe-metal[276]: command buffer: desplazamiento 636 del buffer 2 sin alinear (aún sin soporte)
+  [head] tahoe-metal[276]: error: desplazamiento 636 del buffer 2 sin alinear (aún sin soporte)
+=== METAL ERRORS IN LOG ===
+  tahoe-metal[276]: TahoeMTLDevice registrada (madre _MTLDevice)
+  tahoe-metal[276]: -[TahoeMTLDevice initWithAcceleratorPort:0x2ce003]
+  tahoe-metal[276]: conectado al servidor de GPU: Info { version: 1, nombre: "Tahoe GPU (llvmpipe (LLVM 20.1.2, 256 bits))", registry_id: 281496451547136, max_buf
+  tahoe-metal[276]:   -> 0x7bffd1322500
+  tahoe-metal[276]: _setAcceleratorService:0x60000170ee40
+  tahoe-metal[106]: TahoeMTLDevice registrada (madre _MTLDevice)
+  tahoe-metal[106]: -[TahoeMTLDevice initWithAcceleratorPort:0x7bdb03]
+  tahoe-metal[106]: conectado al servidor de GPU: Info { version: 1, nombre: "Tahoe GPU (llvmpipe (LLVM 20.1.2, 256 bits))", registry_id: 281496451547136, max_buf
+  tahoe-metal[106]:   -> 0x7e6dcd42b0b0
+  tahoe-metal[106]: _setAcceleratorService:0x600001735100
+  tahoe-metal[6343]: TahoeMTLDevice registrada (madre _MTLDevice)
+  tahoe-metal[6343]: -[TahoeMTLDevice initWithAcceleratorPort:0x8ba003]
+  tahoe-metal[6343]: conectado al servidor de GPU: Info { version: 1, nombre: "Tahoe GPU (llvmpipe (LLVM 20.1.2, 256 bits))", registry_id: 281496451547136, max_bu
+  tahoe-metal[6343]:   -> 0x7f2dbb31f2d0
+  tahoe-metal[6343]: _setAcceleratorService:0x600001721400
+  tahoe-metal[276]: command buffer: desplazamiento 2140 del buffer 0 sin alinear (aún sin soporte)
+  tahoe-metal[276]: error: desplazamiento 2140 del buffer 0 sin alinear (aún sin soporte)
+  tahoe-metal[276]: command buffer: desplazamiento 636 del buffer 2 sin alinear (aún sin soporte)
+  tahoe-metal[276]: error: desplazamiento 636 del buffer 2 sin alinear (aún sin soporte)
+  tahoe-metal[6343]: error: pipeline de render: custom_effect_fragment: llamada a custom_fn.MTL_VISIBLE_FN_REF (en Call { fnty: 70, callee: 49, args: [114, 141, 1
+  tahoe-metal[6343]: command buffer: falta la textura 0
+  tahoe-metal[6343]: error: falta la textura 0
+  tahoe-metal[460]: TahoeMTLDevice registrada (madre _MTLDevice)
+  tahoe-metal[460]: -[TahoeMTLDevice initWithAcceleratorPort:0x2e8df03]
+  tahoe-metal[460]: conectado al servidor de GPU: Info { version: 1, nombre: "Tahoe GPU (llvmpipe (LLVM 20.1.2, 256 bits))", registry_id: 281496451547136, max_buf
+  tahoe-metal[460]:   -> 0x783dc2630c00
+  tahoe-metal[460]: _setAcceleratorService:0x600001703880
+  tahoe-metal[9238]: TahoeMTLDevice registrada (madre _MTLDevice)
+  tahoe-metal[9238]: -[TahoeMTLDevice initWithAcceleratorPort:0x3117903]
+  tahoe-metal[9238]: conectado al servidor de GPU: Info { version: 1, nombre: "Tahoe GPU (llvmpipe (LLVM 20.1.2, 256 bits))", registry_id: 281496451547136, max_bu
+  tahoe-metal[9238]:   -> 0x7ad7ba30fa30
+  tahoe-metal[9238]: _setAcceleratorService:0x600001706400
+=== SHM_FUGAS ===
+Procesos tahoe-run: 0  PSS_total=0.0 MB  VmRSS_suma=0.0 MB  sesiones_activas=0
+/dev/shm activos:      0 archivos | real=    0.0 MB | aparente=     0.0 MB
+/dev/shm huérfanos:    0 archivos | real=    0.0 MB | aparente=     0.0 MB
+  rc= 0

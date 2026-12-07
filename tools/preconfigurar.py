@@ -158,8 +158,63 @@ def hacer(raiz, usuario, nombre, idioma, clave, indices):
     os.makedirs(up, exist_ok=True)
     escribir(os.path.join(up, ".GlobalPreferences.plist"), {"AppleLanguages": gp["AppleLanguages"], "AppleLocale": idioma})
 
+    # Omitir MiniBuddy (Setup Assistant post-login) para el usuario preconfigurado.
+    sv_p = os.path.join(raiz, "System/Library/CoreServices/SystemVersion.plist")
+    sv = leer(sv_p) if os.path.exists(sv_p) else {}
+    ver = str(sv.get("ProductVersion", "26.0"))
+    bld = str(sv.get("ProductBuildVersion", "25A0"))
+    escribir(os.path.join(up, "com.apple.SetupAssistant.plist"), {
+        "DidSeeCloudSetup": True,
+        "DidSeeSiriSetup": True,
+        "DidSeePrivacy": True,
+        "DidSeeTouchIDSetup": True,
+        "DidSeeAppearanceSetup": True,
+        "DidSeeScreenTime": True,
+        "DidSeeSyncSetup": True,
+        "DidSeeSyncSetup2": True,
+        "DidSeeActivationLock": True,
+        "DidSeeAccessibility": True,
+        "DidSeeApplePaySetup": True,
+        "DidSeeTermsOfAddress": True,
+        "DidSeeLockdownMode": True,
+        "DidSeeAppStore": True,
+        "DidSeeiCloudLoginForStorageServices": True,
+        "DidSeeTrueTonePrivacy": True,
+        "DidSeeIntelligence": True,
+        "SkipScreenTime": True,
+        "SkipAccessibility": True,
+        "SkipAppearance": True,
+        "SkipExpressLanguage": True,
+        "SkipPreferredLanguage": True,
+        "SkipSpokenLanguage": True,
+        "SkipKeyboards": True,
+        "SkipFirstLoginOptimization": True,
+        "SkipExpressSettingsUpdating": True,
+        "MiniBuddyShouldLaunchToResumeSetup": False,
+        "MiniBuddyLaunchedPostMigration": True,
+        "InitialSetupProductVersion": ver,
+        "InitialSetupBuildVersion": bld,
+        "PreviousSystemVersion": ver,
+        "PreviousBuildVersion": bld,
+        "LastSeenBuddyBuildVersion": bld,
+        "LastSeenCloudProductVersion": ver,
+        "LastSeenDiagnosticsProductVersion": ver,
+        "LastSeenSiriProductVersion": ver,
+        "LastSeenIntelligenceProductVersion": ver,
+        "DidSeeNewFeaturesProductVersion": ver,
+        "LastSeenAgeRangeSelectionProductVersion": ver,
+        "LastSeenSyncProductVersion": ver,
+        "LastSeeniCloudStorageServicesProductVersion": ver,
+        "LastLaunchedMiniBuddyForStorageServicesVersion": ver,
+        "LastPreLoginTasksPerformedVersion": ver,
+        "LastPreLoginTasksPerformedBuild": bld,
+        "LastPrivacyBundleVersion": "2.0",
+    })
+
     # 4. Asistente de configuración hecho
     open(os.path.join(raiz, SETUPDONE), "w").close()
+    open(os.path.join(raiz, "private/var/db/.AppleDiagnosticsSetupDone"), "w").close()
+    open(os.path.join(destino, ".skipbuddy"), "w").close()
     for rel in indices:
         p = os.path.join(raiz, rel)
         if os.path.exists(p):

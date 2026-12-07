@@ -11,10 +11,10 @@ struct nucleo_mig_respuesta nucleo_mig_ool(int32_t id, uint64_t dir, uint32_t le
 uint32_t nucleo_mig_rx_disp(uint32_t tx);
 // Recepción: snapshots propios y bytes little-endian; sin punteros invitados.
 struct nucleo_recepcion_cabecera { uint32_t bits, size, remote, local, voucher; int32_t id; };
-struct nucleo_recepcion_emisor { uint32_t datos[5]; };
+struct nucleo_recepcion_emisor { uint32_t datos[7]; };
 struct nucleo_recepcion_trailer { uint8_t bytes[68]; uint32_t len; };
 _Static_assert(sizeof(struct nucleo_recepcion_cabecera) == 24 && _Alignof(struct nucleo_recepcion_cabecera) == 4 && offsetof(struct nucleo_recepcion_cabecera, id) == 20, "recepcion cabecera ABI");
-_Static_assert(sizeof(struct nucleo_recepcion_emisor) == 20, "recepcion emisor ABI");
+_Static_assert(sizeof(struct nucleo_recepcion_emisor) == 28, "recepcion emisor ABI");
 _Static_assert(sizeof(struct nucleo_recepcion_trailer) == 72 && _Alignof(struct nucleo_recepcion_trailer) == 4 && offsetof(struct nucleo_recepcion_trailer, len) == 68, "recepcion trailer ABI");
 uint32_t nucleo_recepcion_tam_trailer(uint64_t options);
 struct nucleo_recepcion_cabecera nucleo_recepcion_cabecera(struct nucleo_recepcion_cabecera);

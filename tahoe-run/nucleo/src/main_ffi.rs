@@ -3582,9 +3582,17 @@ unsafe extern "C" fn mach_vm_map_trap(c: *mut Ctx) -> c_long {
 }
 
 unsafe extern "C" fn mach_vm_deallocate_trap(c: *mut Ctx) -> c_long {
-    // SAFETY: `c` válido; `munmap` devuelve 0 si el rango se liberó correctamente.
+    // SAFETY: `c` válido; en XNU `size == 0` siempre devuelve KERN_SUCCESS y
+    // `addr`/`size` se ajustan a límites de página antes de liberar.
     unsafe {
-        if munmap((*c).a[1] as usize as *mut c_void, round_up((*c).a[2]) as usize) == 0 {
+        let addr = (*c).a[1];
+        let size = (*c).a[2];
+        if size == 0 {
+            return KERN_SUCCESS;
+        }
+        let base = addr & !4095u64;
+        let len = round_up(size.saturating_add(addr - base));
+        if munmap(base as usize as *mut c_void, len as usize) == 0 {
             KERN_SUCCESS
         } else {
             KERN_INVALID_ADDRESS

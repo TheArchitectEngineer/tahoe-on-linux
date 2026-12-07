@@ -29,7 +29,7 @@ use super::mach_notificacion::{self, Entry as Dnreq, Note};
 use super::mach_puerto::{self, Batch, NSETS, Sport};
 use super::mensaje::{self, Clase, Desc};
 use super::port::{
-    FIRST_PORT_NAME, KERN_INVALID_NAME, KERN_INVALID_RIGHT, KERN_INVALID_VALUE, KERN_OK,
+    FIRST_PORT_NAME, LOCAL_SOCK_VACIO, desempaquetar_sock_local, empaquetar_sock_local, sock_local_para_puerto, KERN_INVALID_NAME, KERN_INVALID_RIGHT, KERN_INVALID_VALUE, KERN_OK,
     KERN_RESOURCE_SHORTAGE, KO_TASK, KO_TASK_NAME, MACH_RCV_INVALID_DATA, MACH_RCV_INVALID_NAME,
     MACH_RCV_PORT_DIED, MACH_RCV_TIMED_OUT, MACH_RCV_TOO_LARGE, MAXDN, MAXEXECW, MAXKOBJ, MAXMER,
     MAXMSG, MAXPORTS, MAXPROC, MAXRMAP, MAXSH, MAXSO, MAXSP, MSLOT_DATA, NBUCKET, PORT_NAME_STEP,
@@ -103,6 +103,8 @@ struct Mslot {
     sgid: u32,
     sauid: u32,
     sasid: u32,
+    sruid: u32,
+    srgid: u32,
     spill: u64,
     data: [u8; MSLOT_DATA],
 }
@@ -220,7 +222,7 @@ struct Shm {
 
 const _: () = {
     assert!(mem::size_of::<Mslot>() == 65536);
-    assert!(mem::offset_of!(Mslot, data) == 40);
+    assert!(mem::offset_of!(Mslot, data) == 48);
     assert!(mem::size_of::<Dnreq>() == 16);
     assert!(mem::size_of::<Sport>() == 208);
     assert!(mem::offset_of!(Sport, cv) == 156);
@@ -238,6 +240,8 @@ extern "C" {
     fn populate_data_volume();
     fn cred_euid() -> u32;
     fn cred_egid() -> u32;
+    fn cred_ruid() -> u32;
+    fn cred_rgid() -> u32;
     fn cred_auid() -> u32;
     fn cred_asid() -> u32;
     fn proc_dir(pid: c_int, out: *mut c_char, cap: usize) -> c_int;
@@ -417,7 +421,30 @@ static SHM_META: Cerrojo<ShmMeta> = Cerrojo::nuevo(ShmMeta {
     tag: [0; 32],
 });
 
-static LOCAL_SOCK: [AtomicI32; MAXPORTS] = [const { AtomicI32::new(-1) }; MAXPORTS];
+static LOCAL_SOCK: [AtomicU64; MAXPORTS] = [const { AtomicU64::new(LOCAL_SOCK_VACIO) }; MAXPORTS];
+
+fn local_sock_get(idx: usize, name: u32) -> c_int {
+    sock_local_para_puerto(LOCAL_SOCK[idx].load(Ordering::Acquire), name)
+}
+
+fn local_sock_set(idx: usize, name: u32, new_fd: c_int) {
+    let packed = empaquetar_sock_local(name, new_fd);
+    let prev = LOCAL_SOCK[idx].swap(packed, Ordering::AcqRel);
+    let (_, old_fd) = desempaquetar_sock_local(prev);
+    if old_fd >= 0 && old_fd != new_fd {
+        // SAFETY: descriptor de socket de aviso propiedad de este proceso.
+        unsafe { close(old_fd) };
+    }
+}
+
+fn local_sock_clear(idx: usize) {
+    let prev = LOCAL_SOCK[idx].swap(LOCAL_SOCK_VACIO, Ordering::AcqRel);
+    let (_, old_fd) = desempaquetar_sock_local(prev);
+    if old_fd >= 0 {
+        // SAFETY: descriptor de socket de aviso propiedad de este proceso.
+        unsafe { close(old_fd) };
+    }
+}
 
 struct SoUsedState {
     ring: [Sonce; 256],
@@ -988,6 +1015,9 @@ fn pid_muerto(pid: i32) -> bool {
 #[no_mangle]
 pub extern "C" fn ports_forked_child() {
     IS_CREATOR.store(false, Ordering::Release);
+    for slot in &LOCAL_SOCK {
+        slot.store(LOCAL_SOCK_VACIO, Ordering::Relaxed);
+    }
     crate::cs_ffi::proc_ns_after_fork();
     // El hijo hereda el espacio de direcciones, así que la dirección de dyld del padre
     // sigue siendo válida hasta que el hijo haga `exec` y dyld la vuelva a publicar.
@@ -1107,7 +1137,7 @@ fn shm_init() -> *mut Shm {
         meta.tag.copy_from_slice(&tag);
     }
     for slot in &LOCAL_SOCK {
-        slot.store(-1, Ordering::Relaxed);
+        slot.store(LOCAL_SOCK_VACIO, Ordering::Relaxed);
     }
     s
 }
@@ -1491,7 +1521,7 @@ pub extern "C" fn port_create(is_set: c_int) -> u32 {
         let created = mach_puerto::create(prev, name, me, is_set);
         sport_write(s, idx, created);
         bucket_add_locked(s, idx, name);
-        LOCAL_SOCK[idx].store(sock, Ordering::Release);
+        local_sock_set(idx, name, sock);
     }
     unlock(s);
 
@@ -1529,14 +1559,11 @@ pub extern "C" fn port_eventfd(name: u32) -> c_int {
     let r = unsafe {
         if let Some(idx) = find_locked(s, name) {
             let p = sport_read(s, idx);
-            let cur_fd = LOCAL_SOCK[idx].load(Ordering::Acquire);
+            let cur_fd = local_sock_get(idx, name);
             if p.rpid != me || cur_fd < 0 {
-                if cur_fd >= 0 {
-                    close(cur_fd);
-                }
                 addr_of_mut!((*sport_ptr(s, idx)).rpid).write(me);
                 let nfd = make_wake_socket(name, me);
-                LOCAL_SOCK[idx].store(nfd, Ordering::Release);
+                local_sock_set(idx, name, nfd);
                 if mach_trace() {
                     logf_(
                         c"    puerto 0x%x: socket de aviso para pid %d fd=%d\n".as_ptr(),
@@ -1550,6 +1577,9 @@ pub extern "C" fn port_eventfd(name: u32) -> c_int {
                 }
                 nfd
             } else {
+                if p.count != 0 {
+                    poke(name, me);
+                }
                 cur_fd
             }
         } else {
@@ -2118,6 +2148,7 @@ unsafe fn msg_rights_locked(
                         addr_of_mut!((*qp).ctx).write(0);
                         addr_of_mut!((*qp).guarded).write(0);
                         addr_of_mut!((*qp).strict_guard).write(0);
+                        local_sock_clear(q_idx);
                         sr_transition_locked(s, nm, me, 1, 0, 3, c"sh_put_locked".as_ptr(), notas);
                     } else if mode == RIGHTS_DESTROY {
                         destroy_locked(s, q_idx, notas);
@@ -2325,11 +2356,7 @@ unsafe fn destroy_locked(s: *mut Shm, idx: usize, notas: &mut NotaCola) {
             unsafe { addr_of_mut!((*sop).port).write(0) };
         }
     }
-    let old_sock = LOCAL_SOCK[idx].swap(-1, Ordering::AcqRel);
-    if old_sock >= 0 {
-        // SAFETY: descriptor propio del proceso.
-        unsafe { close(old_sock) };
-    }
+    local_sock_clear(idx);
     // SAFETY: `sport_cv_atomic` apunta a `ports[idx].cv` dentro de `Shm`.
     unsafe { candado::avisar(sport_cv_atomic(s, idx)) };
 }
@@ -2684,6 +2711,12 @@ unsafe extern "C" fn reaper_thread(_arg: *mut c_void) -> *mut c_void {
                         addr_of_mut!((*spp).port).write(0);
                     }
                 }
+                for i in 0..MAXRMAP {
+                    let rp = addr_of_mut!((*s).rmaps).cast::<Srmap>().add(i);
+                    if addr_of!((*rp).pid).read() == pid {
+                        addr_of_mut!((*rp).pid).write(0);
+                    }
+                }
                 let sh_hw = (addr_of!((*s).sh_hw).read() as usize).min(MAXSH);
                 for i in 0..sh_hw {
                     let shp = addr_of_mut!((*s).sh).cast::<Shold>().add(i);
@@ -2864,12 +2897,12 @@ fn port_send_t(
         None
     };
 
-    let (suid, sgid, sauid, sasid) = if kernel != 0 {
-        (0u32, 0u32, u32::MAX, 0u32)
+    let (suid, sgid, sauid, sasid, sruid, srgid) = if kernel != 0 {
+        (0u32, 0u32, u32::MAX, 0u32, 0u32, 0u32)
     } else {
         // Leer credenciales antes de tomar `shm->lk` para no anidar `CRED` bajo el candado global.
         // SAFETY: funciones FFI de lectura de credenciales sin precondiciones.
-        unsafe { (cred_euid(), cred_egid(), cred_auid(), cred_asid()) }
+        unsafe { (cred_euid(), cred_egid(), cred_auid(), cred_asid(), cred_ruid(), cred_rgid()) }
     };
 
     let mut notas = NotaCola::nueva();
@@ -2942,6 +2975,8 @@ fn port_send_t(
         addr_of_mut!((*q).sgid).write(sgid);
         addr_of_mut!((*q).sauid).write(sauid);
         addr_of_mut!((*q).sasid).write(sasid);
+        addr_of_mut!((*q).sruid).write(sruid);
+        addr_of_mut!((*q).srgid).write(srgid);
         if kernel == 0 {
             msg_rights_locked(s, msg, RIGHTS_SEND, dest, &mut notas);
         }
@@ -3078,7 +3113,7 @@ pub unsafe extern "C" fn port_receive(
             let src_snap = unsafe { sport_read(s, src_idx) };
             let idx = src_snap.head;
             let q = unsafe { mslot_ptr(s, (idx - 1) as usize) };
-            let (q_size, q_total, q_next, q_spill, q_spid, q_suid, q_sgid, q_sauid, q_sasid) = unsafe {
+            let (q_size, q_total, q_next, q_spill, q_spid, q_suid, q_sgid, q_sauid, q_sasid, q_sruid, q_srgid) = unsafe {
                 (
                     addr_of!((*q).size).read(),
                     addr_of!((*q).total).read(),
@@ -3089,6 +3124,8 @@ pub unsafe extern "C" fn port_receive(
                     addr_of!((*q).sgid).read(),
                     addr_of!((*q).sauid).read(),
                     addr_of!((*q).sasid).read(),
+                    addr_of!((*q).sruid).read(),
+                    addr_of!((*q).srgid).read(),
                 )
             };
 
@@ -3169,6 +3206,8 @@ pub unsafe extern "C" fn port_receive(
                     sender.add(2).write(q_sgid);
                     sender.add(3).write(q_sauid);
                     sender.add(4).write(q_sasid);
+                    sender.add(5).write(q_sruid);
+                    sender.add(6).write(q_srgid);
                 }
                 addr_of_mut!((*q).spill).write(0);
                 let cur_fh = addr_of!((*s).free_head).read();
@@ -3176,13 +3215,13 @@ pub unsafe extern "C" fn port_receive(
                 addr_of_mut!((*q).next).write(recycle.next);
                 addr_of_mut!((*s).free_head).write(recycle.free);
 
-                let fd1 = LOCAL_SOCK[src_idx].load(Ordering::Acquire);
+                let fd1 = local_sock_get(src_idx, src_snap.name);
                 let mut fd2 = [-1 as c_int; NSETS];
                 let mut rname2 = [0u32; NSETS];
                 for j in 0..NSETS {
                     if src_snap.sets[j] != 0 {
                         if let Some(st_idx) = find_locked(s, src_snap.sets[j]) {
-                            fd2[j] = LOCAL_SOCK[st_idx].load(Ordering::Acquire);
+                            fd2[j] = local_sock_get(st_idx, src_snap.sets[j]);
                             rname2[j] = src_snap.sets[j];
                         }
                     }
@@ -3553,7 +3592,7 @@ pub extern "C" fn port_drain_idle(name: u32) -> c_int {
         match find_locked(s, name) {
             Some(idx) => {
                 let p = sport_read(s, idx);
-                (0, LOCAL_SOCK[idx].load(Ordering::Acquire), p.count)
+                (0, local_sock_get(idx, name), p.count)
             }
             None => (1, -1, 0),
         }
@@ -3840,14 +3879,24 @@ pub extern "C" fn port_move_receive(name: u32) {
     let me = pid_actual();
     let s = lock();
     // SAFETY: `shm->lk` está tomado.
-    unsafe {
+    let queued = unsafe {
         if let Some(idx) = find_locked(s, name) {
             let pp = sport_ptr(s, idx);
             addr_of_mut!((*pp).owner).write(me);
             addr_of_mut!((*pp).rpid).write(me);
+            if local_sock_get(idx, name) < 0 {
+                let nfd = make_wake_socket(name, me);
+                local_sock_set(idx, name, nfd);
+            }
+            addr_of!((*pp).count).read()
+        } else {
+            0
         }
-    }
+    };
     unlock(s);
+    if queued != 0 {
+        poke(name, me);
+    }
 }
 
 #[no_mangle]
@@ -4080,23 +4129,40 @@ pub unsafe extern "C" fn rmap_add(
         let rn = addr_of!((*s).rmap_next).read();
         let mut res = 0u64;
         if let Some((a, next_rn)) = rmap_reservar(rn, len, align) {
+            let mut slot_idx: Option<usize> = None;
             for i in 0..MAXRMAP {
                 let ep = addr_of_mut!((*s).rmaps).cast::<Srmap>().add(i);
                 if addr_of!((*ep).pid).read() == 0 {
-                    let mut entry = Srmap {
-                        pid,
-                        prot,
-                        addr: a,
-                        len,
-                        off,
-                        path: [0; 96],
-                    };
-                    copiar_cstr(&mut entry.path, &[pb]);
-                    ep.write(entry);
-                    addr_of_mut!((*s).rmap_next).write(next_rn);
-                    res = a;
+                    slot_idx = Some(i);
                     break;
                 }
+            }
+            if slot_idx.is_none() {
+                for i in 0..MAXRMAP {
+                    let ep = addr_of_mut!((*s).rmaps).cast::<Srmap>().add(i);
+                    let qpid = addr_of!((*ep).pid).read();
+                    if qpid != 0 && muerto(qpid) {
+                        addr_of_mut!((*ep).pid).write(0);
+                        if slot_idx.is_none() {
+                            slot_idx = Some(i);
+                        }
+                    }
+                }
+            }
+            if let Some(i) = slot_idx {
+                let ep = addr_of_mut!((*s).rmaps).cast::<Srmap>().add(i);
+                let mut entry = Srmap {
+                    pid,
+                    prot,
+                    addr: a,
+                    len,
+                    off,
+                    path: [0; 96],
+                };
+                copiar_cstr(&mut entry.path, &[pb]);
+                ep.write(entry);
+                addr_of_mut!((*s).rmap_next).write(next_rn);
+                res = a;
             }
         }
         res

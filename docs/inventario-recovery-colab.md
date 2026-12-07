@@ -367,6 +367,40 @@ Colab T4 x86_64 (`llvmpipe` Vulkan 1.4), sobre Recovery oficial de macOS 26.6.2 
 
 El registro literal está en [validacion_iopresentment.out](../tools/colab/logs/validacion_iopresentment.out).
 
+## Sesión gráfica completa hasta el Escritorio (`loginwindow` → `Dock` y `Finder`, Issue #14) en macOS 26.7.3 (`25G342`)
+
+Colab CPU x86_64 con RAM ampliada (~51 GiB, Vulkan `llvmpipe` LLVM 20.1.2), sobre macOS 26.7.3 (`25G342`) completo con ambos Cryptexes (OS y App) en `/content/macos26-completo` y usuario admin `eduardo` (`uid=501`).
+
+- **Binarios medidos y pruebas unitarias:**
+  - `tahoe-run`: `11 054 936` bytes (`SHA-256: 3bfe2b0fb91144e8f47f3b05b0115bc00b7860394c355dad61cd3648c1516e01`)
+  - `tahoe-gpu`: `2 739 224` bytes (`SHA-256: ae4b69eb184687f7e162f2d933b2501629348e2e60a2e5f563006f80be0e60cd`)
+  - `TahoeMetal.bundle/Contents/MacOS/TahoeMetal`: `623 864` bytes (`SHA-256: cbcb093aadb7558647ccd86fa658b2115a1be0ba949773a72820a530508bf87a`)
+  - `cargo test --lib` (`tahoe-run/nucleo`): **`185/185`** aprobadas en `0,30 s` (0 avisos nuevos).
+- **Correcciones aplicadas en el núcleo Rust (`tahoe-run/nucleo`):**
+  1. `LOCAL_SOCK` en `[AtomicU64; MAXPORTS]` empaquetando `(puerto, fd)` con limpieza en `ports_forked_child` y despertar en `port_move_receive`/`port_eventfd` (`port.rs`, `port_ffi.rs`).
+  2. `mach_vm_deallocate_trap` devuelve `KERN_SUCCESS` con `size == 0` y alinea a página (`main_ffi.rs`).
+  3. `PSPA_SPECIAL = 0` en `bsd_posix_spawn` y limpieza de variables heredadas `TAHOE_SP*`/`TAHOE_REG=`/`TAHOE_CRED=`/`TAHOE_SIGMASK=` en `exec_common` (`proc_ffi.rs`).
+  4. `wq_run_job` devuelve `bool` para evitar la salida ociosa prematura de `wq_main` cuando `first_use` sigue activo (elimina `SIGSEGV` en `runningboardd`, `proc_ffi.rs`).
+  5. Separación de `ruid`/`rgid` reales respecto a `euid`/`egid` en `audit_token_t` (`val[3]`/`val[4]`), `Mslot` (`MSLOT_DATA = MSGSZ - 48`) y `Emisor` (`[u32; 7]`) (`cred_ffi.rs`, `port.rs`, `port_ffi.rs`, `mach_recepcion.rs`, `mach_ffi.rs`, `kqueue_ffi.rs`).
+  6. Reapertura de `SES_FD` (`/dev/shm/tahoe.<owner>.sesiones`) al quedar fijado `TAHOE_PORTS_OWNER`, resolviendo `auditon(A_GETSINFO_ADDR)` `EINVAL` en `launchd` (`cred_ffi.rs`).
+  7. Ampliación de tablas compartidas (`MAXRMAP: 512→8192`, `RMAP_SIZE: 4→64 GiB`, `MAXSP: 1024→8192`, `MAXKOBJ/MAXMER: 4096→8192`, `MAXPROC/MAXEXECW: 1024→2048`) con recuperación de `rmaps` de PIDs muertos (`port.rs`, `port_ffi.rs`).
+  8. `CS_OPS_VALIDATION_CATEGORY` (`op == 17`, `cs_validation_category` en `cs.rs`/`cs_ffi.rs`): elimina `563` errores `csops(17)` y `515` abortos de `libsystem_secinit.dylib` (`CodeSignatureError`), permitiendo a `UserAccountUpdater` terminar con `exit(0)`.
+  9. `__mac_syscall("Sandbox", 5/6)` (`SANDBOX_SYSCALL_EXTENSION_ISSUE` / `CONSUME`, `sandbox_formatear_token` en `fs.rs`/`fs_ffi.rs`): elimina `118` abortos `"Reply message: invalid container extension."` y `47` bucles de caída de `WallpaperAgent`.
+  10. `tools/preconfigurar.py`: escribe `~/Library/Preferences/com.apple.SetupAssistant.plist` completo con la versión de `SystemVersion.plist`, `.AppleDiagnosticsSetupDone` y `~/.skipbuddy` para omitir MiniBuddy en el primer inicio de sesión gráfico.
+- **Validación de extremo a extremo (modo CPU, `1280×800`):**
+  - Pantalla de inicio de sesión dibujada a los `+27,5 s` (`SecurityAgent` + `loginwindow`); inyección HID (`entrada.py`: `clic 640 718`, `texto tahoe123`, `tecla 0x28`) aceptada al primer intento (`box_diff=1364`, `full_diff=1445`).
+  - Traspaso completo a la sesión `gui/501`: a los `+30 s` arrancan **`Dock`**, **`Finder`** y **`SystemUIServer`**; a los `+50 s` arranca **`WallpaperAgent`**; todos permanecen vivos de forma simultánea con **`WindowServer`** y **`loginwindow`** hasta el final de la prueba (`+80 s`), pintando el escritorio de macOS 26 Tahoe (barra de menús superior, fondo de escritorio, ventana AppKit nativa y Dock Liquid Glass completo con 18 iconos a color, indicador activo bajo Finder y Papelera; `diff=1 020 098` de `1 024 000` píxeles, PNG de `74 330` bytes, capturado en [`2026-12-07-desktop-macos26.png`](capturas/2026-12-07-desktop-macos26.png)).
+  - `launchctl print gui/501`: `type = login`, `session = Aqua`, `uid = 501`, `asid = 100412`, `creator = loginwindow[412]`, `service count = 413`, **`active service count = 111`**, `bringup time = 5340 ms`.
+  - `pbcopy` / `pbpaste` dentro de `gui/501`: `pbpaste=LiMac Desktop Session 26.7.3 OK` (`pbcopy_rc=0`).
+  - `Language Chooser`: `/System/Library/CoreServices/Language Chooser.app/Contents/Resources/MainMenu.nib` verificado intacto (`drwxr-xr-x`, `4096`).
+  - `screencapture -x` dentro de `gui/501` (vía `launchctl asuser 501 sudo -u eduardo`): devuelve `could not create image from display` (bloqueado por TCC / `ScreenCaptureKit` en sesión desatendida de macOS 26; las capturas del framebuffer real con `tools/diag/captura.py` funcionan sin errores).
+  - `/dev/shm` (`tools/diag/shm_fugas.py --verificar-limpio`): **`rc=0`**, **0 procesos, 0 archivos activos, 0 huérfanos (`0.0 MB`)**.
+- **Validación en modo `TAHOE_METAL` sobre Vulkan (`llvmpipe`, macOS 26.7.3 completo):**
+  - Implementados todos los selectores faltantes detectados en `tahoe-metal` (`newFunctionWithDescriptor:error:`, `newHeapWithDescriptor:`, `allocatedSize`, `getGPUPriority`, `getBackgroundGPUPriority`, `setPurgeableState:`, `supportsSampleCount:`, `setVertexBufferOffset:atIndex:`, `setFragmentBufferOffset:atIndex:`, `memoryBarrierWithScope:afterStages:beforeStages:`, `setResponsibleProcess:`, `newLinearTextureWithDescriptor:offset:bytesPerRow:bytesPerImage:` y `heap`) más soporte de `TV::PtrSel`, `air.point_coord` y `Select` de samplers en `tahoe-gpu`.
+  - **`0` selectores `sin implementar`** en `tahoe-metal.log` y **`0` abortos `Metal failed to build render pipeline`** en `WindowServer` (`TahoeMTLDevice` `0x1000002e0` cargado en `WindowServer`, `loginwindow`, `SecurityAgent` y `CoreDisplay`; `WindowServer`, `loginwindow` y `runningboardd` estables; `pbcopy`/`pbpaste` `rc=0`; `0` fugas en `/dev/shm`). Pendiente para el Issue `#17` de Metal 2 completo: soporte seguro de desplazamientos de storage buffer sin alinear (`2140`/`636` en `tahoe-gpu/src/servir.rs`) y `MTL_VISIBLE_FN_REF` en `custom_effect_fragment`.
+
+El registro literal está en [validacion_escritorio.out](../tools/colab/logs/validacion_escritorio.out).
+
 ## Pendiente
 
 Determinar por qué el estado de los discos anunciado a `diskutil` varía entre arranques consecutivos y diagnosticar el bloqueo intermitente de llaveros. La comparación A/B no reproduce una regresión exclusiva del commit de JXA, pero tampoco permite dar la batería de Recovery por estable.
