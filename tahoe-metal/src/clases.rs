@@ -192,6 +192,13 @@ pub(crate) fn soltar(o: Id) {
 }
 
 /// NSError con un mensaje, en un parámetro de salida `NSError**` (si lo hay).
+pub(crate) fn limpiar_error(salida: *mut Id) {
+    if !salida.is_null() {
+        // SAFETY: parámetro NSError** de salida.
+        unsafe { *salida = std::ptr::null_mut() };
+    }
+}
+
 pub(crate) fn poner_error(salida: *mut Id, msg: &str) {
     registro(&format!("error: {msg}"));
     if salida.is_null() {
@@ -250,6 +257,7 @@ pub(crate) extern "C-unwind" fn poner_etiqueta<T: ConEtiqueta + Any>(this: Id, _
 
 pub(crate) extern "C-unwind" fn nada(_this: Id, _cmd: Sel) {}
 pub(crate) extern "C-unwind" fn nada1(_this: Id, _cmd: Sel, _a: Id) {}
+pub(crate) extern "C-unwind" fn nada_u(_this: Id, _cmd: Sel, _x: u64) {}
 
 // ------------------------------------------------------------------ cola
 
@@ -269,7 +277,7 @@ pub fn nueva_cola() -> Id {
 }
 
 extern "C-unwind" fn cola_command_buffer(this: Id, _cmd: Sel) -> Id {
-    let cb = crear(&clases().cb, CommandBuffer { cola: retener(this), ordenes: Escritor::default(), al_acabar: Vec::new(), al_programar: Vec::new(), estado: 0, error: std::ptr::null_mut(), etiqueta: std::ptr::null_mut() });
+    let cb = crear(&clases().cb, CommandBuffer { cola: retener(this), ordenes: Escritor::default(), retenidos: Vec::new(), al_acabar: Vec::new(), al_programar: Vec::new(), estado: 0, error: std::ptr::null_mut(), etiqueta: std::ptr::null_mut() });
     // command buffer autoliberado, como en Metal
     // SAFETY: objeto recién creado.
     unsafe { objc::m0(cb, "autorelease") }
@@ -283,6 +291,7 @@ pub struct Buffer {
     pub len: usize,
     proyectado: usize,
     opciones: u64,
+    externo: Option<(*mut c_void, *mut c_void)>,
     etiqueta: Id,
 }
 etiqueta_de!(Buffer);
@@ -292,7 +301,27 @@ impl Drop for Buffer {
         liberar_en_servidor(clase::BUFFER, self.id);
         // SAFETY: proyección hecha en nuevo_buffer.
         unsafe { munmap(self.ptr.cast(), self.proyectado) };
+        if let Some((orig, dealloc)) = self.externo.take() {
+            if !dealloc.is_null() {
+                // SAFETY: bloque deallocator `void (^)(void *, NSUInteger)` copiado con _Block_copy.
+                unsafe {
+                    let invoke: extern "C-unwind" fn(*mut c_void, *mut c_void, usize) =
+                        std::mem::transmute(*(dealloc.cast::<u8>().add(16) as *const *const c_void));
+                    invoke(dealloc, orig, self.len);
+                    _Block_release(dealloc);
+                }
+            }
+        }
         soltar(self.etiqueta);
+    }
+}
+
+pub(crate) fn sincronizar_buffer(b: &Buffer) {
+    if let Some((orig, _)) = b.externo {
+        if !orig.is_null() && b.len > 0 {
+            // SAFETY: memoria proporcionada por newBufferWithBytesNoCopy: válida hasta dealloc.
+            unsafe { std::ptr::copy_nonoverlapping(orig.cast::<u8>(), b.ptr, b.len) };
+        }
     }
 }
 
@@ -325,7 +354,27 @@ pub fn nuevo_buffer(len: usize, opciones: u64, datos: Option<&[u8]>) -> Result<I
         unsafe { munmap(p, proyectado) };
         return Err(er);
     }
-    Ok(crear(&clases().buffer, Buffer { id, ptr, len, proyectado, opciones, etiqueta: std::ptr::null_mut() }))
+    Ok(crear(&clases().buffer, Buffer { id, ptr, len, proyectado, opciones, externo: None, etiqueta: std::ptr::null_mut() }))
+}
+
+pub fn nuevo_buffer_sin_copia(orig: *mut c_void, len: usize, opciones: u64, dealloc: *mut c_void) -> Result<Id, String> {
+    let datos = if orig.is_null() || len == 0 {
+        None
+    } else {
+        // SAFETY: Metal garantiza len bytes en orig.
+        Some(unsafe { std::slice::from_raw_parts(orig.cast::<u8>(), len) })
+    };
+    let obj = nuevo_buffer(len, opciones, datos)?;
+    if let Some(b) = estado::<Buffer>(obj) {
+        let copia_bloque = if dealloc.is_null() {
+            std::ptr::null_mut()
+        } else {
+            // SAFETY: bloque deallocator pasado por el llamante.
+            unsafe { _Block_copy(dealloc) }
+        };
+        b.externo = Some((orig, copia_bloque));
+    }
+    Ok(obj)
 }
 
 extern "C-unwind" fn buffer_contents(this: Id, _cmd: Sel) -> *mut u8 {
@@ -371,6 +420,7 @@ impl Drop for Biblioteca {
 }
 
 pub fn nueva_biblioteca(datos: &[u8], error: *mut Id) -> Id {
+    limpiar_error(error);
     let id = nuevo_id();
     let mut e = Escritor::default();
     e.u32(id).bytes(datos);
@@ -461,6 +511,7 @@ impl Drop for Pipeline {
 }
 
 pub fn nuevo_pipeline(funcion: Id, error: *mut Id) -> Id {
+    limpiar_error(error);
     let Some(f) = estado::<Funcion>(funcion) else {
         poner_error(error, "la función no es de este dispositivo");
         return std::ptr::null_mut();
@@ -489,7 +540,7 @@ extern "C-unwind" fn pipeline_ancho(this: Id, _cmd: Sel) -> u64 {
 extern "C-unwind" fn pipeline_max(this: Id, _cmd: Sel) -> u64 {
     estado::<Pipeline>(this).map(|p| p.max_hilos).unwrap_or(256)
 }
-extern "C-unwind" fn cero(_this: Id, _cmd: Sel) -> u64 {
+pub(crate) extern "C-unwind" fn cero(_this: Id, _cmd: Sel) -> u64 {
     0
 }
 
@@ -498,6 +549,7 @@ extern "C-unwind" fn cero(_this: Id, _cmd: Sel) -> u64 {
 pub struct CommandBuffer {
     cola: Id,
     ordenes: Escritor,
+    retenidos: Vec<Id>,
     al_acabar: Vec<*mut c_void>,
     al_programar: Vec<*mut c_void>,
     /// MTLCommandBufferStatus: 0 sin encolar, 1 encolado, 2 enviado, 3 programado, 4 terminado, 5 error
@@ -512,6 +564,9 @@ impl Drop for CommandBuffer {
         for b in self.al_acabar.drain(..).chain(self.al_programar.drain(..)) {
             // SAFETY: bloques copiados con _Block_copy.
             unsafe { _Block_release(b) };
+        }
+        for o in self.retenidos.drain(..) {
+            soltar(o);
         }
         soltar(self.cola);
         soltar(self.error);
@@ -620,6 +675,24 @@ pub(crate) fn ordenes(enc: Id) -> Option<&'static mut Escritor> {
     Some(&mut estado::<CommandBuffer>(e.cb)?.ordenes)
 }
 
+pub(crate) fn retener_cb_obj(cb: Id, obj: Id) {
+    if obj.is_null() {
+        return;
+    }
+    if let Some(c) = estado::<CommandBuffer>(cb) {
+        c.retenidos.push(retener(obj));
+    }
+}
+
+pub(crate) fn retener_en_cb(enc: Id, obj: Id) {
+    if obj.is_null() {
+        return;
+    }
+    if let Some(e) = estado::<Encoder>(enc) {
+        retener_cb_obj(e.cb, obj);
+    }
+}
+
 extern "C-unwind" fn cb_computo(this: Id, _cmd: Sel) -> Id {
     let e = crear(&clases().computo, Encoder { cb: retener(this), etiqueta: std::ptr::null_mut() });
     // SAFETY: objeto recién creado.
@@ -641,12 +714,15 @@ extern "C-unwind" fn enc_fin(this: Id, _cmd: Sel) {
 }
 
 extern "C-unwind" fn comp_pipeline(this: Id, _cmd: Sel, p: Id) {
+    retener_en_cb(this, p);
     if let (Some(o), Some(pl)) = (ordenes(this), estado::<Pipeline>(p)) {
         o.u32(orden::PIPELINE).u32(pl.id);
     }
 }
 extern "C-unwind" fn comp_buffer(this: Id, _cmd: Sel, b: Id, off: u64, idx: u64) {
+    retener_en_cb(this, b);
     if let (Some(o), Some(bu)) = (ordenes(this), estado::<Buffer>(b)) {
+        sincronizar_buffer(bu);
         o.u32(orden::BUFFER).u32(idx as u32).u32(bu.id).u64(off);
     }
 }
@@ -677,7 +753,10 @@ extern "C-unwind" fn comp_hilos(this: Id, _cmd: Sel, g: MTLSize, t: MTLSize) {
     despacho(this, orden::HILOS, g, t);
 }
 extern "C-unwind" fn blit_copiar(this: Id, _cmd: Sel, a: Id, ao: u64, b: Id, bo: u64, n: u64) {
+    retener_en_cb(this, a);
+    retener_en_cb(this, b);
     if let (Some(o), Some(ba), Some(bb)) = (ordenes(this), estado::<Buffer>(a), estado::<Buffer>(b)) {
+        sincronizar_buffer(ba);
         o.u32(orden::COPIA_BUFFER).u32(ba.id).u64(ao).u32(bb.id).u64(bo).u64(n);
     }
 }
@@ -701,6 +780,9 @@ pub fn registrar() {
         ("commandBuffer", cola_command_buffer as Imp, "@@:"),
         ("commandBufferWithUnretainedReferences", cola_command_buffer as Imp, "@@:"),
         ("insertDebugCaptureBoundary", nada as Imp, "v@:"),
+        ("setCompletionQueue:", nada1 as Imp, "v@:@"),
+        ("setSubmissionQueue:", nada1 as Imp, "v@:@"),
+        ("setGPUPriority:", nada_u as Imp, "v@:Q"),
     ];
     comunes(&mut cola);
     etiquetas!(cola, Cola);
@@ -738,6 +820,9 @@ pub fn registrar() {
         ("computeCommandEncoderWithDispatchType:", cb_computo_tipo as Imp, "@@:Q"),
         ("blitCommandEncoder", cb_blit as Imp, "@@:"),
         ("commit", cb_commit as Imp, "v@:"),
+        ("commitAndWaitUntilSubmitted", cb_commit as Imp, "v@:"),
+        ("setProtectionOptions:", nada_u as Imp, "v@:Q"),
+        ("protectionOptions", cero as Imp, "Q@:"),
         ("enqueue", cb_enqueue as Imp, "v@:"),
         ("waitUntilCompleted", nada as Imp, "v@:"),
         ("waitUntilScheduled", nada as Imp, "v@:"),

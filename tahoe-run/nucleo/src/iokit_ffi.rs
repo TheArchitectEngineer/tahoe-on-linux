@@ -23,10 +23,12 @@ use core::sync::atomic::{AtomicI8, AtomicU32, Ordering};
 use super::candado;
 use super::fs::{LINUX_MOUNT_GUEST, LinuxRootMode};
 use super::iokit::{
-    FB_BPR, FB_H, FB_MODE, FB_SHMEM_SIZE, FB_VRAM, FB_W, K_IO_RETURN_BAD_ARGUMENT,
-    K_IO_RETURN_NO_DEVICE, K_IO_RETURN_NO_MEMORY, K_IO_RETURN_NOT_FOUND, K_IO_RETURN_UNSUPPORTED,
-    PL_DT, PL_POWER, PL_SERVICE, base64_decode_byte, edid_make, efi_guid, ent_conforms_str,
-    es_clave_match_ignorada, fb_cursor_shmem_size, io_name_of, parsear_gpu_env, parsear_hex_par,
+    AGDC_PIPELINE_CAP_SIZE, FB_BPR, FB_H, FB_MODE, FB_SHMEM_SIZE, FB_VRAM, FB_W,
+    K_IO_RETURN_BAD_ARGUMENT, K_IO_RETURN_NO_DEVICE, K_IO_RETURN_NO_MEMORY, K_IO_RETURN_NOT_FOUND,
+    K_IO_RETURN_UNSUPPORTED, PL_DT, PL_POWER, PL_SERVICE, agdc_gpu_capability,
+    agdc_logical_device_caps, agdc_pipeline_caps, agdc_vendor_info, base64_decode_byte,
+    dp_async_complete_msg, edid_make, efi_guid, ent_conforms_str, es_clave_match_ignorada,
+    fb_cursor_shmem_size, io_name_of, parse_dp_tx_end, parsear_gpu_env, parsear_hex_par,
     parsear_u64_auto, plane_of_bytes,
 };
 use super::iokit_linux::{
@@ -84,6 +86,27 @@ const SYS_STATFS: c_long = 137;
 const SYS_GETDENTS64: c_long = 217;
 
 const FB_CLASS: &[u8] = b"IONDRVFramebuffer";
+const FB_CLASS_METAL: &[u8] = b"AppleIntelFramebuffer";
+
+fn metal_iop_enabled() -> bool {
+    if getenv_bytes(c"TAHOE_METAL").is_none() {
+        return false;
+    }
+    if let Some(ba) = getenv_bytes(c"TAHOE_BOOTARGS") {
+        if ba.windows(b"useIOP=0".len()).any(|w| w == b"useIOP=0") {
+            return false;
+        }
+    }
+    true
+}
+
+fn fb_class_active() -> &'static [u8] {
+    if metal_iop_enabled() { FB_CLASS_METAL } else { FB_CLASS }
+}
+
+fn is_fb_class(cls: &[u8]) -> bool {
+    cls == FB_CLASS || cls == FB_CLASS_METAL
+}
 const DISK_BSD_MAJOR: u64 = 1;
 const BOOT_VOLUME_UUID: &[u8] = b"B0070000-0000-4000-8000-000000000001";
 const EFI_GLOBAL_GUID: &[u8] = b"8BE4DF61-93CA-11D2-AA0D-00E098032B8C";
@@ -1541,6 +1564,12 @@ struct IoObj {
     nref: usize,
     ctype: i32,
     closed: bool,
+    dp_pipe_idx: u32,
+    dp_tx_seq: u32,
+    dp_tx_wake: u32,
+    dp_tx_rref: [u64; 8],
+    dp_vbl_wake: u32,
+    dp_vbl_rref: [u64; 8],
 }
 
 impl IoObj {
@@ -1557,6 +1586,12 @@ impl IoObj {
             nref: 0,
             ctype: 0,
             closed: false,
+            dp_pipe_idx: 0,
+            dp_tx_seq: 0,
+            dp_tx_wake: 0,
+            dp_tx_rref: [0; 8],
+            dp_vbl_wake: 0,
+            dp_vbl_rref: [0; 8],
         }
     }
 }
@@ -1590,6 +1625,9 @@ struct IoState {
     seen_apfs: u64,
     seen_iosurf: u64,
     seen_iosurf_trap: u64,
+    seen_agdc: u64,
+    seen_dp: u64,
+    dp_presents: u64,
     gw_shown: bool,
     fb_attr_seen: [u32; 32],
     fb_attr_nseen: usize,
@@ -1620,6 +1658,9 @@ static IO_LOCK: Cerrojo<IoState> = Cerrojo::nuevo(IoState {
     seen_apfs: 0,
     seen_iosurf: 0,
     seen_iosurf_trap: 0,
+    seen_agdc: 0,
+    seen_dp: 0,
+    dp_presents: 0,
     gw_shown: false,
     fb_attr_seen: [0; 32],
     fb_attr_nseen: 0,
@@ -2684,16 +2725,22 @@ impl IoState {
         self.p_num(gpu, b"IOPCIExpressCapabilities", 2, 32);
         self.p_bool(gpu, b"built-in", true);
 
+        let fb_cls = fb_class_active();
+        let fb_supers: &[u8] = if fb_cls == FB_CLASS_METAL {
+            b"IORegistryEntry IOService IOFramebuffer IONDRVFramebuffer"
+        } else {
+            b"IORegistryEntry IOService IOFramebuffer"
+        };
         let accel = self.ent_add(
             gpu as i32,
-            FB_CLASS,
-            FB_CLASS,
-            b"IORegistryEntry IOService IOFramebuffer",
+            fb_cls,
+            fb_cls,
+            fb_supers,
             b"0",
             PL_SERVICE,
             true,
         );
-        self.p_str(accel, b"IOClass", FB_CLASS);
+        self.p_str(accel, b"IOClass", fb_cls);
         self.p_str(accel, b"IOProviderClass", b"IOPCIDevice");
         self.fb_props(accel);
 
@@ -2721,6 +2768,21 @@ impl IoState {
             let mut sp = [0u8; 200];
             let spl = copiar_cstr(&mut sp, &[b"/dev/shm/tahoe-surf-%u-", owner]);
             self.p_str(ta, b"TahoeSurfacePath", &sp[..spl]);
+            self.p_bool(ta, b"DisplayPipeSupported", true);
+
+            let agdc = self.ent_add(
+                gpu as i32,
+                b"AppleGraphicsDeviceControl",
+                b"AppleGraphicsDeviceControl",
+                b"IORegistryEntry IOService AppleGraphicsDeviceControl",
+                b"",
+                PL_SERVICE,
+                true,
+            );
+            self.p_str(agdc, b"IOClass", b"AppleGraphicsDeviceControl");
+            self.p_str(agdc, b"IOProviderClass", b"IOPCIDevice");
+            self.p_str(agdc, b"CFBundleIdentifier", b"com.apple.AppleGraphicsDeviceControl");
+            self.p_str(agdc, b"IOUserClientClass", b"AppleGraphicsDeviceControlClient");
         }
 
         let dcon = self.ent_add(
@@ -3941,9 +4003,15 @@ impl<'a> Rq<'a> {
 
 struct UcCall<'a> {
     ent: usize,
+    connect_idx: usize,
+    ctype: i32,
     selector: u32,
+    wake: u32,
+    rref: [u64; 8],
     sin: &'a [u64],
     inband: &'a [u8],
+    ool_in: u64,
+    ool_in_size: u64,
     sout: &'a mut [u64; 16],
     nsout: usize,
     outband: &'a mut [u8; 4096],
@@ -3955,6 +4023,22 @@ struct UcCall<'a> {
 }
 
 impl UcCall<'_> {
+    fn read_struct_in(&self, dst: &mut [u8]) -> Result<usize, i32> {
+        if !self.inband.is_empty() {
+            let n = self.inband.len().min(dst.len());
+            dst[..n].copy_from_slice(&self.inband[..n]);
+            Ok(n)
+        } else if self.ool_in != 0 && self.ool_in_size > 0 {
+            let n = (self.ool_in_size as usize).min(dst.len());
+            if leer_invitado(self.ool_in, &mut dst[..n]).is_err() {
+                return Err(K_IO_RETURN_BAD_ARGUMENT);
+            }
+            Ok(n)
+        } else {
+            Ok(0)
+        }
+    }
+
     fn write_ool_out(&mut self, data: &[u8]) -> Result<(), i32> {
         if (data.len() as u64) > self.ool_out_size {
             return Err(K_IO_RETURN_NO_MEMORY);
@@ -3973,6 +4057,20 @@ impl UcCall<'_> {
         }
         self.ool_out_len = data.len() as u64;
         Ok(())
+    }
+
+    fn write_struct_out(&mut self, data: &[u8]) -> Result<(), i32> {
+        if self.ool_out != 0 || self.ool_out_varbuf.is_some() {
+            self.write_ool_out(data)?;
+            self.noutband = 0;
+            Ok(())
+        } else if data.len() <= self.noutband {
+            self.outband[..data.len()].copy_from_slice(data);
+            self.noutband = data.len();
+            Ok(())
+        } else {
+            Err(K_IO_RETURN_NO_MEMORY)
+        }
     }
 }
 
@@ -4241,8 +4339,12 @@ fn uc_gpuwrangler(st: &mut IoState, c: &mut UcCall<'_>) -> i32 {
             // SAFETY: `p` tiene `list_sz` bytes propios.
             let list = unsafe { slice::from_raw_parts_mut(p, list_sz) };
             let gpu = st.ent_by_name_cls(b"IGPU", b"IOPCIDevice");
-            let fb = st.ent_by_name_cls(FB_CLASS, FB_CLASS);
-            let acc = st.ent_by_name_cls(b"IOAccelerator", b"IOAccelerator");
+            let fb_cls = fb_class_active();
+            let fb = st.ent_by_name_cls(fb_cls, fb_cls);
+            let mut acc = st.ent_by_name_cls(b"TahoeAccelerator", b"TahoeAccelerator");
+            if acc < 0 {
+                acc = st.ent_by_name_cls(b"IOAccelerator", b"IOAccelerator");
+            }
             if gpu >= 0 {
                 list[0..4].copy_from_slice(&1u32.to_le_bytes());
                 let e = &mut list[0x3c..];
@@ -4256,6 +4358,9 @@ fn uc_gpuwrangler(st: &mut IoState, c: &mut UcCall<'_>) -> i32 {
                 e[0x08..0x10].copy_from_slice(&ra.to_le_bytes());
                 e[0x18..0x20].copy_from_slice(&nfb.to_le_bytes());
                 e[0x20..0x28].copy_from_slice(&rfb.to_le_bytes());
+                // GPUWranglerGPUCopyServiceForID(gpu, 2) lee el registryID del acelerador en +0x23a
+                // del objeto CF (desplazamiento 0x220 dentro de la entrada tras los 32 huecos de FB).
+                e[0x220..0x228].copy_from_slice(&ra.to_le_bytes());
             }
             if (c.ool_out != 0 || c.ool_out_varbuf.is_some()) && c.ool_out_size >= list_sz as u64 {
                 if c.write_ool_out(sb.as_slice()).is_err() {
@@ -4630,7 +4735,7 @@ fn uc_iosurface(st: &mut IoState, c: &mut UcCall<'_>) -> i32 {
             c.noutband = n;
             0
         }
-        0x1b | 0x39 | 0x2b | 0x29 => 0,
+        0x13 | 0x1b | 0x39 | 0x2b | 0x29 => 0,
         0x14 => {
             if want_s >= 1 {
                 c.sout[0] = 0;
@@ -4666,10 +4771,272 @@ fn uc_iosurface(st: &mut IoState, c: &mut UcCall<'_>) -> i32 {
     }
 }
 
+/// Presenta el contenido BGRA/BGRX de una `IOSurface` compartida en el framebuffer emulado
+/// `/dev/shm/tahoe-fb-<owner>` e incrementa `FbHdr.seq` para que `tahoe-view` y `captura.py`
+/// muestren el fotograma compuesto por Metal.
+fn present_iosurface_to_fb(st: &mut IoState, sid: u32) -> bool {
+    let t = st.sf_table();
+    if t.is_null() {
+        return false;
+    }
+    // SAFETY: lectura por valor de la ranura en `SfTable` compartida.
+    let e = unsafe { ptr::addr_of!((*t).e[(sid as usize) % SF_MAX]).read() };
+    if e.used == 0 || e.id != sid || e.width == 0 || e.height == 0 || e.bpr == 0 {
+        return false;
+    }
+    let src = st.sf_map(&e);
+    if src.is_null() {
+        return false;
+    }
+    let fb = st.fb_map();
+    if fb.is_null() {
+        return false;
+    }
+    let rows = (e.height as usize).min(FB_H as usize);
+    let bpe = (e.bpe as usize).max(4);
+    let row_bytes = ((e.width as usize).saturating_mul(bpe))
+        .min(e.bpr as usize)
+        .min(FB_BPR as usize);
+    let src_bpr = e.bpr as usize;
+    let dst_bpr = FB_BPR as usize;
+    let max_src = e.alloc as usize;
+    // SAFETY: cada fila copiada queda dentro de `e.alloc` (origen) y `FB_VRAM` (destino);
+    // la cabecera `FbHdr` ocupa la página final en `fb + FB_VRAM`.
+    unsafe {
+        for y in 0..rows {
+            let soff = y.saturating_mul(src_bpr);
+            let doff = y.saturating_mul(dst_bpr);
+            if soff.saturating_add(row_bytes) > max_src || doff.saturating_add(row_bytes) > (FB_VRAM as usize) {
+                break;
+            }
+            ptr::copy_nonoverlapping(src.add(soff), fb.add(doff), row_bytes);
+        }
+        let hdr = fb.add(FB_VRAM as usize).cast::<FbHdr>();
+        let seq_p = ptr::addr_of_mut!((*hdr).seq);
+        let next_seq = seq_p.read_unaligned().wrapping_add(1);
+        seq_p.write_unaligned(next_seq);
+    }
+    st.dp_presents = st.dp_presents.wrapping_add(1);
+    if st.dp_presents == 1 || io_trace_on() {
+        // SAFETY: formato literal.
+        unsafe {
+            logf_(
+                c"    iokit: <%d> IOAccelDisplayPipe presentó IOSurface %u (%lux%lu bpr=%lu) -> fb #%lu\n".as_ptr(),
+                pid_actual(),
+                sid,
+                e.width,
+                e.height,
+                e.bpr,
+                st.dp_presents,
+            );
+        }
+    }
+    true
+}
+
+fn uc_agdc(st: &mut IoState, c: &mut UcCall<'_>) -> i32 {
+    c.nsout = 0;
+    match c.selector {
+        0x001 => {
+            let vi = agdc_vendor_info(2, 0x8086);
+            match c.write_struct_out(&vi) {
+                Ok(()) => 0,
+                Err(e) => e,
+            }
+        }
+        0x010 | 0x713 => {
+            c.noutband = 0;
+            0
+        }
+        0x980 => {
+            let fb_cls = fb_class_active();
+            let fb = st.ent_by_name_cls(fb_cls, fb_cls);
+            let fb_id = if fb >= 0 { st.e[fb as usize].id } else { 0 };
+            let gc = agdc_gpu_capability(fb_id);
+            match c.write_struct_out(&gc) {
+                Ok(()) => 0,
+                Err(e) => e,
+            }
+        }
+        0x921 => {
+            let mut hdr = [0u8; 12];
+            let _ = c.read_struct_in(&mut hdr);
+            let pipe_idx = u32::from_le_bytes(hdr[0..4].try_into().unwrap());
+            let lc = agdc_logical_device_caps(pipe_idx, FB_W, FB_H);
+            match c.write_struct_out(&lc) {
+                Ok(()) => 0,
+                Err(e) => e,
+            }
+        }
+        0x711 => {
+            let mut hdr = [0u8; 16];
+            if c.read_struct_in(&mut hdr).unwrap_or(0) < 12 {
+                return K_IO_RETURN_BAD_ARGUMENT;
+            }
+            let mut sb = SBuf::new();
+            // SAFETY: búfer temporal de `AGDC_PIPELINE_CAP_SIZE` bytes en cero.
+            let p = unsafe { calloc(1, AGDC_PIPELINE_CAP_SIZE).cast::<u8>() };
+            if p.is_null() {
+                return K_IO_RETURN_NO_MEMORY;
+            }
+            sb.p = p;
+            sb.n = AGDC_PIPELINE_CAP_SIZE;
+            sb.cap = AGDC_PIPELINE_CAP_SIZE;
+            // SAFETY: `p` tiene `AGDC_PIPELINE_CAP_SIZE` bytes propios.
+            let out = unsafe { slice::from_raw_parts_mut(p, AGDC_PIPELINE_CAP_SIZE) };
+            match agdc_pipeline_caps(&hdr, out) {
+                Ok(n) => match c.write_struct_out(&out[..n]) {
+                    Ok(()) => 0,
+                    Err(e) => e,
+                },
+                Err(e) => e,
+            }
+        }
+        _ => {
+            let bit = (c.selector & 63) as u64;
+            if (st.seen_agdc & (1u64 << bit)) == 0 {
+                st.seen_agdc |= 1u64 << bit;
+                // SAFETY: formato literal.
+                unsafe {
+                    logf_(
+                        c"    iokit: <%d> AGDC selector 0x%x sin implementar (in=%uB ool_in=%luB out=%uB ool_out=%luB)\n".as_ptr(),
+                        pid_actual(),
+                        c.selector,
+                        c.inband.len() as u32,
+                        c.ool_in_size,
+                        c.noutband as u32,
+                        c.ool_out_size,
+                    );
+                }
+            }
+            c.noutband = 0;
+            K_IO_RETURN_UNSUPPORTED
+        }
+    }
+}
+
+fn uc_tahoe_accel(st: &mut IoState, c: &mut UcCall<'_>) -> i32 {
+    let want_s = c.nsout;
+    c.nsout = 0;
+    if c.ctype != 4 {
+        c.noutband = 0;
+        return K_IO_RETURN_UNSUPPORTED;
+    }
+    let ci = c.connect_idx;
+    match c.selector {
+        0 => {
+            let pipe_idx = if !c.sin.is_empty() { c.sin[0] as u32 } else { 0 };
+            st.o[ci].dp_pipe_idx = pipe_idx;
+            if want_s >= 1 {
+                c.sout[0] = 1;
+                c.nsout = 1;
+            }
+            c.noutband = 0;
+            0
+        }
+        1 => {
+            let mut setup = [0u8; 24];
+            setup[0..4].copy_from_slice(&FB_W.to_le_bytes());
+            setup[4..8].copy_from_slice(&FB_H.to_le_bytes());
+            setup[16..20].copy_from_slice(&FB_W.to_le_bytes());
+            setup[20..24].copy_from_slice(&FB_H.to_le_bytes());
+            match c.write_struct_out(&setup) {
+                Ok(()) => 0,
+                Err(e) => e,
+            }
+        }
+        2 => {
+            let d = v_new(V_DICT);
+            let mut sb = SBuf::new();
+            // SAFETY: `d` es un diccionario recién creado válido.
+            // `_IOAccelDisplayPipeCopyCapabilities` llama a `IOCFUnserialize(buf, ...)` (XML terminado en NUL).
+            unsafe {
+                v_set(d, b"DisplayPipeSupported", v_num(1, 32));
+                v_set(d, b"TransactionsSupported", v_num(1, 32));
+                xml_ser(&mut sb, d);
+            }
+            sb.put(&[0]);
+            match c.write_struct_out(sb.as_slice()) {
+                Ok(()) => 0,
+                Err(e) => e,
+            }
+        }
+        3 => {
+            let mut arg = [0u8; 24];
+            let n = c.read_struct_in(&mut arg).unwrap_or(0);
+            let kind = if n >= 20 { u32::from_le_bytes(arg[16..20].try_into().unwrap()) } else { 1 };
+            if kind == 1 {
+                st.o[ci].dp_tx_wake = c.wake;
+                st.o[ci].dp_tx_rref = c.rref;
+            } else {
+                st.o[ci].dp_vbl_wake = c.wake;
+                st.o[ci].dp_vbl_rref = c.rref;
+            }
+            c.noutband = 0;
+            0
+        }
+        4 => {
+            st.o[ci].dp_tx_seq = st.o[ci].dp_tx_seq.wrapping_add(1).max(1);
+            if want_s >= 1 {
+                c.sout[0] = u64::from(st.o[ci].dp_tx_seq);
+                c.nsout = 1;
+            }
+            c.noutband = 0;
+            0
+        }
+        8 => {
+            let mut tx_buf = [0u8; 0x118];
+            let n = c.read_struct_in(&mut tx_buf).unwrap_or(0);
+            if let Some(tx) = parse_dp_tx_end(&tx_buf[..n]) {
+                if let Some(sid) = tx.primary_surface_id() {
+                    let _ = present_iosurface_to_fb(st, sid);
+                }
+                let wake = st.o[ci].dp_tx_wake;
+                if wake != 0 {
+                    let ts = candado::reloj(CLOCK_MONOTONIC);
+                    let ns = (ts.tv_sec as u64)
+                        .wrapping_mul(1_000_000_000)
+                        .wrapping_add(ts.tv_nsec as u64);
+                    let msg = dp_async_complete_msg(wake, &st.o[ci].dp_tx_rref, tx.tx_id, tx.completion_block, ns);
+                    // SAFETY: `msg` tiene 188 bytes válidos.
+                    let _ = unsafe { port_send(wake, msg.as_ptr(), msg.len() as u32) };
+                }
+            }
+            c.noutband = 0;
+            0
+        }
+        9 => {
+            c.noutband = 0;
+            0
+        }
+        _ => {
+            if c.selector < 64 && (st.seen_dp & (1u64 << c.selector)) == 0 {
+                st.seen_dp |= 1u64 << c.selector;
+                // SAFETY: formato literal.
+                unsafe {
+                    logf_(
+                        c"    iokit: <%d> IOAccelDisplayPipe selector %u sin implementar (in=%uB out=%uB)\n".as_ptr(),
+                        pid_actual(),
+                        c.selector,
+                        c.inband.len() as u32,
+                        c.noutband as u32,
+                    );
+                }
+            }
+            c.noutband = 0;
+            0
+        }
+    }
+}
+
 fn dispatch_uc(st: &mut IoState, cls: &[u8], c: &mut UcCall<'_>) -> Option<i32> {
     if cls == b"AppleGPUWrangler" {
         Some(uc_gpuwrangler(st, c))
-    } else if cls == FB_CLASS {
+    } else if cls == b"AppleGraphicsDeviceControl" {
+        Some(uc_agdc(st, c))
+    } else if cls == b"TahoeAccelerator" {
+        Some(uc_tahoe_accel(st, c))
+    } else if is_fb_class(cls) {
         Some(uc_fb(st, c))
     } else if cls == b"IOSurfaceRoot" {
         Some(uc_iosurface(st, c))
@@ -5534,7 +5901,7 @@ pub(crate) fn mig_iokit(h: &MachHdr, req: &[u8], rep: &mut [u8], handled: &mut b
                             rep[n0 + 8..n0 + 16].copy_from_slice(&((HIDQ_SIZE + 12 + 28) as u64).to_le_bytes());
                             n0 + 16
                         }
-                    } else if cls == FB_CLASS && matches!(mtype, 0 | 100 | 110) {
+                    } else if is_fb_class(cls) && matches!(mtype, 0 | 100 | 110) {
                         let m = if mtype == 100 { st.fb_cursor } else { st.fb_map() };
                         if m.is_null() {
                             rp_err(rep, h, if mtype == 100 { K_IO_RETURN_BAD_ARGUMENT } else { K_IO_RETURN_NO_MEMORY })
@@ -5561,13 +5928,23 @@ pub(crate) fn mig_iokit(h: &MachHdr, req: &[u8], rep: &mut [u8], handled: &mut b
                     rp_err(rep, h, K_IO_RETURN_NO_DEVICE)
                 } else {
                     let var = h.id == 2872;
+                    let is_async = h.id == 2866;
                     let cls_len = copiar_cstr(&mut sbuf1, &[st.e[obj.ent as usize].cls_bytes()]);
-                    if h.id != 2865 && !var {
+                    if h.id != 2865 && !var && !is_async {
                         // SAFETY: formato literal y `sbuf1` NUL-terminado.
                         unsafe { logf_(c"    iokit: user client selector sin gancho (id=%d clase=%s)\n".as_ptr(), h.id, sbuf1.as_ptr()) };
                         return rp_err(rep, h, K_IO_RETURN_UNSUPPORTED);
                     }
                     q.ndr();
+                    let mut wake = 0u32;
+                    let mut rref = [0u64; 8];
+                    if is_async {
+                        wake = if q.nport > 0 { q.port[0] } else { 0 };
+                        let nref = (q.u32() as usize).min(8);
+                        for slot in rref.iter_mut().take(nref) {
+                            *slot = q.u64();
+                        }
+                    }
                     let selector = q.u32();
                     let nsin = (q.u32() as usize).min(16);
                     let mut sin = [0u64; 16];
@@ -5575,8 +5952,8 @@ pub(crate) fn mig_iokit(h: &MachHdr, req: &[u8], rep: &mut [u8], handled: &mut b
                         *slot = q.u64();
                     }
                     let inband = q.bytes();
-                    let _ool_in = q.u64();
-                    let _ool_in_size = q.u64();
+                    let ool_in = q.u64();
+                    let ool_in_size = q.u64();
                     let mut want_out = q.u32() as usize;
                     let mut want_sout = q.u32() as usize;
                     let mut var_sbuf = SBuf::new();
@@ -5614,9 +5991,15 @@ pub(crate) fn mig_iokit(h: &MachHdr, req: &[u8], rep: &mut [u8], handled: &mut b
                     };
                     let mut uc = UcCall {
                         ent: obj.ent as usize,
+                        connect_idx: si,
+                        ctype: obj.ctype,
                         selector,
+                        wake,
+                        rref,
                         sin: &sin[..nsin],
                         inband,
+                        ool_in,
+                        ool_in_size,
                         sout: &mut sout,
                         nsout: cap_sout,
                         outband: &mut outband,
@@ -5632,9 +6015,14 @@ pub(crate) fn mig_iokit(h: &MachHdr, req: &[u8], rep: &mut [u8], handled: &mut b
                         return rp_err(rep, h, K_IO_RETURN_UNSUPPORTED);
                     };
                     // SAFETY: lectura de `trace_all`.
-                    if unsafe { trace_all != 0 } || r != 0 {
+                    if unsafe { trace_all != 0 }
+                        || r != 0
+                        || (io_trace_on()
+                            && (&sbuf1[..cls_len] == b"AppleGraphicsDeviceControl"
+                                || &sbuf1[..cls_len] == b"TahoeAccelerator"))
+                    {
                         // SAFETY: formato literal y `sbuf1` NUL-terminado.
-                        unsafe { logf_(c"    iokit: <%d> %s selector %u -> 0x%x\n".as_ptr(), pid_actual(), sbuf1.as_ptr(), selector, r as u32) };
+                        unsafe { logf_(c"    iokit: <%d> %s selector 0x%x -> 0x%x\n".as_ptr(), pid_actual(), sbuf1.as_ptr(), selector, r as u32) };
                     }
                     if r != 0 {
                         rp_err(rep, h, r)

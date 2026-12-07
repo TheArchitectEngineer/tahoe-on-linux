@@ -168,21 +168,17 @@ Lista de trabajo del macOS 26 completo sobre tahoe-run, en orden de prioridad. S
       `/private/var/tmp/tahoe-metal.traza`, libobjc apunta en `/tmp/msgSends-<pid>` cada par clase/selector que usa el
       proceso (90 s). Los shaders de WindowServer y CoreDisplay ya se traducen: SkyLight 28/31 (faltan los 3 «InPlace»,
       que leen el color de destino, `air.render_target`) y CoreDisplay 4/4.
-   4. **WindowServer/CoreAnimation por la GPU**: WindowServer carga el driver, crea el dispositivo y pregunta sus
-      capacidades, pero no lo usa. Lo que decide (SkyLight/CoreDisplay de macOS 26):
-      - `WSSystemCanCompositeWithMetal`: hay Metal si algún dispositivo de `MTLCopyAllDevices` responde NO a
-        `isHeadless` (el nuestro ya lo hace) y entonces se activa el compositor Metal;
-      - pero cada pantalla usa `WSGetCompositorForAccelerator(acelerador de la pantalla)`, y con acelerador 0 es el
-        compositor por software. Nuestra pantalla es un framebuffer virtual (VFB) hecho a partir del IONDRVFramebuffer:
-        hereda el acelerador de su pantalla madre, que no tiene (puerto 0), y `IOAccelCreateSurface` falla;
-      - en macOS 26 solo quedan dos caminos de pantalla: VFB e **IOPresentment** (`CoreDisplay::UseIOPresentment`,
-        el de los Mac Intel). CoreDisplay ya encuentra el TahoeAccelerator al recorrer los IOAccelerator y busca
-        debajo un `IOPresentmentClient`; el MetalDevice de cada pantalla sale de su acelerador
-        (`CoreDisplay::CreateMetalDevice` → `IORegistryEntryGetRegistryEntryID` → `MTLCopyDeviceForRegistryID`).
-      **Siguiente**: emular IOPresentment en tahoe-run (un `IOPresentmentClient` bajo el TahoeAccelerator, el AGDC
-      en la lista del GPUWrangler y las transacciones de display pipe: `DisplayPipeTransactionSetPlaneIOSurface` da la
-      IOSurface que hay que mostrar, que el servidor de GPU ya comparte en `/dev/shm`, y tahoe-view la enseñaría).
-      Es el camino que usa macOS en los Intel y deja componer a WindowServer con el compositor Metal.
+   4. **WindowServer/CoreAnimation por la GPU (`IOPresentment`)**: **hecho** (Issue #13). Con `TAHOE_METAL`,
+      `tahoe-run` expone `AppleIntelFramebuffer` (sin `useIOP=0`), `AppleGraphicsDeviceControl` (`0x1`, `0x980`,
+      `0x921`, `0x711`, `0x10`), `GPUWrangler` (`0xa0000001/2/4` con el `registryID` de `TahoeAccelerator` en
+      `e[0x220..0x228]`), `IOAccelDisplayPipe` (tipo 4, selectores `0, 1, 2, 3, 4, 8, 9`, `MIG 2866` y notificaciones
+      Mach asíncronas de finalización) y `present_iosurface_to_fb` hacia `/dev/shm/tahoe-fb-*` (`FbHdr.seq`).
+      En `tahoe-metal`/`tahoe-gpu` se añadieron `_deviceWrapper`, retención de recursos en `CommandBuffer`,
+      `limpiar_error` en salidas `NSError**`, `commitAndWaitUntilSubmitted`, `newBufferWithBytesNoCopy:...`,
+      `newTiledTextureWithDescriptor:offset:bytesPerRow:` y `orden::COPIA_BUF_TEX`. Validado en macOS 26.6.2
+      (`25G83`) con `WindowServer` componiendo fotogramas RGB reales en Vulkan (`llvmpipe`, `FbHdr.seq=8`, 180
+      colores RGB únicos, 0 selectores `sin implementar`, `metalprobe render` `RC=0`, fallback CPU `useIOP=0`
+      intacto y 0 fugas en `/dev/shm`; ver `tools/colab/logs/validacion_iopresentment.out`).
    5. **Metal 2 completo**: lo que quede (argument buffers, samplers constantes de 64 bits, offsets de buffer sin
       alinear, cull mode dinámico, profundidad/estarcido, MSAA...), y pruebas con apps.
 6. **Sesión gráfica**: con ella, `screencapture` y automatización UI de `osascript` (`pbcopy`/`pbpaste` ya funcionan de serie bajo `tools/macos-shell.sh --launchd` mediante auto-bootstrap de `com.apple.pboard.plist`).

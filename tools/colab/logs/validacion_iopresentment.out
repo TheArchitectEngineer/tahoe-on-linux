@@ -1,0 +1,67 @@
+=== 0. SYNC & BUILD (tahoe-run, tahoe-gpu, tahoe-metal) ===
+tahoe-run/build.sh rc=0
+tahoe-gpu cargo build --release rc=0
+tahoe-metal/empaquetar.sh rc=0 (listo: /content/work/tahoe-metal/salida)
+
+=== 1. WINDOWSERVER IOPRESENTMENT + METAL ON VULKAN + METALPROBE RENDER ===
+FbHdr: magic=b'TFB1' w=1280 h=800 bpr=5120 fmt=0 seq=8
+captura.py (rc=0): /tmp/val_metal_fb.png: 1280x800, 800 de 800 filas con algo dibujado (/dev/shm/tahoe-fb-6b1605d338480af5)
+PNG /tmp/val_metal_fb.png: size=3845B, unique_rgb=180, nonblack_px=344, top_colors=[((0, 0, 0), 1023656), ((255, 85, 75), 9), ((76, 200, 35), 9), ((255, 88, 78), 8), ((255, 151, 0), 8), ((27, 173, 248), 8)]
+macos-shell.sh rc=0
+--- metalprobe render stdout ---
+MTLCopyAllDevices: 1 dispositivos
+  0: TahoeMTLDevice «Tahoe GPU (llvmpipe (LLVM 20.1.2, 256 bits))»
+MTLCreateSystemDefaultDevice: TahoeMTLDevice «Tahoe GPU (llvmpipe (LLVM 20.1.2, 256 bits))»
+pipeline de render: bien
+command buffer: estado 4; abajo a la izquierda BGRA [0, 0, 0, 0]; arriba a la derecha [0, 0, 255, 255]
+render: CORRECTO
+METALPROBE_RENDER_RC=0
+--- tahoe-gpu log ---
+tahoe-gpu: sirviendo llvmpipe (LLVM 20.1.2, 256 bits) en /dev/shm/tahoe-gpu-0.sock
+WindowServer MetalDevice asserts/aborts: 0
+tahoe-metal sin implementar / error: 0 []
+connect_async_method(2866) calls: 1
+  IOKIT <152> connect_async_method(2866) port=0x121a03
+IOAccelDisplayPipe selectors (0/2/3/4/8/9): 21
+  iokit: <152> TahoeAccelerator selector 0x0 -> 0x0
+  iokit: <152> TahoeAccelerator selector 0x2 -> 0x0
+  iokit: <152> TahoeAccelerator selector 0x0 -> 0x0
+  iokit: <152> TahoeAccelerator selector 0x3 -> 0x0
+  iokit: <152> TahoeAccelerator selector 0x4 -> 0x0
+  iokit: <152> TahoeAccelerator selector 0x8 -> 0x0
+  iokit: <152> TahoeAccelerator selector 0x9 -> 0x0
+  iokit: <152> TahoeAccelerator selector 0x4 -> 0x0
+  iokit: <152> TahoeAccelerator selector 0x8 -> 0x0
+  iokit: <152> TahoeAccelerator selector 0x4 -> 0x0
+  iokit: <152> TahoeAccelerator selector 0x8 -> 0x0
+  iokit: <152> TahoeAccelerator selector 0x4 -> 0x0
+  iokit: <152> TahoeAccelerator selector 0x8 -> 0x0
+  iokit: <152> TahoeAccelerator selector 0x4 -> 0x0
+  iokit: <152> TahoeAccelerator selector 0x8 -> 0x0
+  iokit: <152> TahoeAccelerator selector 0x4 -> 0x0
+  iokit: <152> TahoeAccelerator selector 0x8 -> 0x0
+  iokit: <152> TahoeAccelerator selector 0x4 -> 0x0
+  iokit: <152> TahoeAccelerator selector 0x8 -> 0x0
+  iokit: <152> TahoeAccelerator selector 0x4 -> 0x0
+  iokit: <152> TahoeAccelerator selector 0x8 -> 0x0
+Frames presented (present_iosurface_to_fb): 8
+  iokit: <152> IOAccelDisplayPipe presentó IOSurface 2 (1280x800 bpr=5120) -> fb #1
+  iokit: <152> IOAccelDisplayPipe presentó IOSurface 3 (1280x800 bpr=5120) -> fb #2
+  iokit: <152> IOAccelDisplayPipe presentó IOSurface 4 (1280x800 bpr=5120) -> fb #3
+  iokit: <152> IOAccelDisplayPipe presentó IOSurface 2 (1280x800 bpr=5120) -> fb #4
+  iokit: <152> IOAccelDisplayPipe presentó IOSurface 3 (1280x800 bpr=5120) -> fb #5
+  iokit: <152> IOAccelDisplayPipe presentó IOSurface 2 (1280x800 bpr=5120) -> fb #6
+  iokit: <152> IOAccelDisplayPipe presentó IOSurface 3 (1280x800 bpr=5120) -> fb #7
+  iokit: <152> IOAccelDisplayPipe presentó IOSurface 2 (1280x800 bpr=5120) -> fb #8
+
+=== 2. CPU FALLBACK (sin TAHOE_METAL, TAHOE_BOOTARGS='useIOP=0') ===
+CPU FbHdr: magic=b'TFB1' w=1280 h=800 bpr=5120 fmt=0 seq=0
+CPU captura.py (rc=0): /tmp/val_cpu_fb.png: 1280x800, 22 de 800 filas con algo dibujado (/dev/shm/tahoe-fb-6b1605f21856029c)
+CPU macos-shell.sh rc=0
+CPU WindowServer loaded=1, CoreDisplay aborts=0
+
+=== 3. SHM LEAK CHECK (shm_fugas.py --verificar-limpio) ===
+shm_fugas.py rc=0
+Procesos tahoe-run: 0  PSS_total=0.0 MB  VmRSS_suma=0.0 MB  sesiones_activas=0
+/dev/shm activos:      0 archivos | real=    0.0 MB | aparente=     0.0 MB
+/dev/shm huérfanos:    0 archivos | real=    0.0 MB | aparente=     0.0 MB

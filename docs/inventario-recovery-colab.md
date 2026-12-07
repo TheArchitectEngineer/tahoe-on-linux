@@ -352,6 +352,21 @@ Colab CPU x86_64 con RAM ampliada, Linux `6.6.159+`, `rustc 1.100.1`, sobre Reco
 
 El registro literal está en [validacion_puentes.out](../tools/colab/logs/validacion_puentes.out).
 
+## Emulación de `IOPresentment` y composición Metal de `WindowServer` sobre Vulkan (Issue #13) en macOS 26.6.2 (`25G83`)
+
+Colab T4 x86_64 (`llvmpipe` Vulkan 1.4), sobre Recovery oficial de macOS 26.6.2 (`25G83`) extraída con `tools/auto_setup.py`.
+
+- **Compilación y tests unitarios:** `tahoe-run/build.sh` (`rc=0`), `tahoe-gpu` (`cargo build --release`, `rc=0`), `tahoe-metal/empaquetar.sh` (`rc=0`) y `tahoe-run/nucleo` **`184/184`** pruebas (`cargo test --lib`).
+- **Composición Metal de `WindowServer` vía `IOPresentment` (`TAHOE_METAL`):**
+  - `WindowServer` arranca sin aserciones (`WindowServer MetalDevice asserts/aborts: 0`), instancia `TahoeMTLDevice` (`registryID 0x1000002e0`), completa `GPUWrangler`, `AGDC` y `IOAccelDisplayPipe` (`connect_async_method(2866)` + 21 llamadas a selectores `0/2/3/4/8/9`, todas `0x0`).
+  - `present_iosurface_to_fb` presenta **8 fotogramas** consecutivos (`IOSurface 2/3/4` → `fb #1..#8`, `FbHdr.seq=8`) entregando notificaciones Mach asíncronas de finalización.
+  - `tools/diag/captura.py` captura un PNG válido de `1280x800` con `800 de 800 filas con algo dibujado`, **180 colores RGB únicos** y **344 píxeles RGB no negros** (cursor/elementos compuestos por Metal en Vulkan), con **0 errores en `tahoe-gpu`** y **0 selectores `sin implementar`** en `tahoe-metal`.
+- **`metalprobe render` bajo `--launchd`:** `pipeline de render: bien`, `command buffer: estado 4`, **`render: CORRECTO`** (`METALPROBE_RENDER_RC=0`).
+- **Fallback CPU (`sin TAHOE_METAL`, `TAHOE_BOOTARGS='useIOP=0'`):** `WindowServer` arranca sin fallos (`CoreDisplay aborts=0`), `captura.py` produce `1280x800` con `22 de 800 filas con algo dibujado` (`rc=0`).
+- **Fugas `/dev/shm` (`shm_fugas.py --verificar-limpio`):** **`rc=0`**, **0 procesos, 0 archivos activos, 0 huérfanos (`0.0 MB`)**.
+
+El registro literal está en [validacion_iopresentment.out](../tools/colab/logs/validacion_iopresentment.out).
+
 ## Pendiente
 
 Determinar por qué el estado de los discos anunciado a `diskutil` varía entre arranques consecutivos y diagnosticar el bloqueo intermitente de llaveros. La comparación A/B no reproduce una regresión exclusiva del commit de JXA, pero tampoco permite dar la batería de Recovery por estable.

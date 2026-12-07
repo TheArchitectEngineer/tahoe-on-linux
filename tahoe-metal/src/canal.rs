@@ -50,6 +50,8 @@ pub struct Gpu {
     /// ID en el registro de IOKit del IOAccelerator (0 si no se encuentra): es el registryID del dispositivo, el que
     /// CoreDisplay busca con MTLCopyDeviceForRegistryID a partir del acelerador de la pantalla
     pub id_registro: u64,
+    /// Puerto `io_service_t` del IOAccelerator encontrado en IOKit (0 si no se halló).
+    pub servicio: u32,
 }
 
 static GPU: OnceLock<Option<Gpu>> = OnceLock::new();
@@ -87,7 +89,7 @@ fn conectar(puerto: u32) -> std::io::Result<Gpu> {
     e.u32(protocolo::VERSION);
     let r = c.pedir(tipo::HOLA, &e.0)?;
     let info = Info::leer(&mut Lector::new(&r))?;
-    Ok(Gpu { canal: Mutex::new(c), info, ruta_superficies, id_registro })
+    Ok(Gpu { canal: Mutex::new(c), info, ruta_superficies, id_registro, servicio: servicio.unwrap_or(0) })
 }
 
 /// El primer servicio de IOKit de esa clase (IOServiceGetMatchingService(IOServiceMatching(clase))).

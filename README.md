@@ -87,7 +87,7 @@ WindowServer Anonymous: 35.2 MB -> 35.3 MB (0.0 MB más)
 | **Automatic Boot Networking & DNS** | `configd` (`IPConfiguration` + `IPMonitor`) + virtual `/dev/bpf*` real ARP replies + XNU `SIOC*` + `PF_ROUTE` + NECP: clean boot reaches `IsPublished: TRUE`, `RouterARPVerified: TRUE`, `scutil --dns` `Reachable`, `dig`/`dscacheutil` resolve IPv4, **`curl -fsSLI https://example.com` → `HTTP/2 200`**. | [`validacion_red_auto.out`](tools/colab/logs/validacion_red_auto.out) |
 | **Introspection & Scripting** | `lsof` (files, PTYs, IPv4/IPv6 sockets, global `launchd` listing), `vmmap -summary` (self + inter-process on `bash` & `launchd` PID 1), `powermetrics -n 1 -i 100`, `JavaScriptCore` (`jsc` JIT + Wasm), `osascript` (AppleScript & JXA + Foundation), `ruby 2.6.10`, `sqlite3`, `zsh`. | [`validacion_vmmap.out`](tools/colab/logs/validacion_vmmap.out) |
 | **IOKit Linux Bridge, Disks & Keychains** | `TahoeLinuxHostBridge` (live Linux kernel/CPU/RAM/distro), `AppleSmartBattery`, `disk2`/`disk2s1` mounted at `/Volumes/Linux` (`ro` default, `--linux-rw`, `--sin-linux`). `diskutil_completo.sh` **11/11** (`APFS Capacity Consumed` real sizes), `iokit_linux.sh` **9/9**, `System.keychain` unlock OK, `0` `/dev/shm` leaks. | [`validacion_clt.out`](tools/colab/logs/validacion_clt.out) |
-| **Metal 2 → Vulkan (Rust)** | `tahoe-gpu` AIR → SPIR-V translator (QuartzCore **156/156 valid** with `spirv-val`) + `tahoe-metal` driver: compute kernels and triangle rendering verified end-to-end on Intel HD 4400 (`hasvk`) and `llvmpipe`. WindowServer Metal compositor (`IOPresentment`) in progress. | [`tahoe-metal/LEEME.md`](tahoe-metal/LEEME.md) |
+| **Metal 2 → Vulkan (Rust) & IOPresentment** | `tahoe-gpu` AIR → SPIR-V translator (QuartzCore **156/156 valid** with `spirv-val`) + `tahoe-metal` driver + `IOPresentment` (`GPUWrangler`, `AGDC`, `IOAccelDisplayPipe`): `WindowServer` composites real RGB frames on Vulkan via Metal (`IOSurface` → `/dev/shm/tahoe-fb-*`, `FbHdr.seq` advancing, `metalprobe render` `RC=0`, CPU fallback preserved, `0` `/dev/shm` leaks). | [`validacion_iopresentment.out`](tools/colab/logs/validacion_iopresentment.out) |
 
 ---
 
@@ -147,7 +147,7 @@ export LIMAC_ROOT=/path/to/macos26
 | Path | Description |
 |---|---|
 | [`limac/`](limac/) | Unified Neovim-style CLI/TUI in Rust (`ratatui` + `crossterm` + `clap`, EN/ES). |
-| [`tahoe-run/nucleo/`](tahoe-run/nucleo/) | 100% Rust userspace compatibility layer (`no_std` staticlib + 183 unit tests): BSD syscalls, Mach IPC/VM, IOKit, BPF/NECP, AMFI, CodeSign, APFS/firmlinks. |
+| [`tahoe-run/nucleo/`](tahoe-run/nucleo/) | 100% Rust userspace compatibility layer (`no_std` staticlib + 184 unit tests): BSD syscalls, Mach IPC/VM, IOKit, BPF/NECP, AMFI, CodeSign, APFS/firmlinks. |
 | [`tahoe-gpu/`](tahoe-gpu/) | Rust Vulkan GPU server and Apple Metal AIR → SPIR-V shader translator. |
 | [`tahoe-metal/`](tahoe-metal/) | Guest Metal 2 driver bundle (`TahoeMetal.bundle`) bridging macOS Metal calls to `tahoe-gpu`. |
 | [`tahoe-audio/`](tahoe-audio/) | 100% Rust `no_std` CoreAudio HAL `AudioServerPlugIn` (`TahoeAudio.driver`) streaming macOS `coreaudiod` PCM audio to Linux PipeWire/PulseAudio/ALSA (`tools/tahoe_audio_srv.py`). |
@@ -165,7 +165,7 @@ The long-term goal is a full graphical macOS desktop inside a Linux window with 
 
 ![First image: macOS 26 cursor drawn by WindowServer on the emulated framebuffer](docs/capturas/2026-10-11-primer-cursor.png)
 
-*Current priority: stabilizing the full shell, developer toolchain, and Recovery/macOS regressions before completing `IOPresentment` Metal compositing and the graphical desktop. See open [GitHub Issues](https://github.com/ediwiuwj/limac/issues) and [`docs/pendientes.md`](docs/pendientes.md).*
+*`IOPresentment` Metal-on-Vulkan compositing in `WindowServer` is now active with `TAHOE_METAL` (keeping the CPU fallback intact when disabled). Next graphical milestone: full desktop session (`loginwindow`/`Dock`/`Finder`) and complete Metal 2 feature coverage. See open [GitHub Issues](https://github.com/ediwiuwj/limac/issues) and [`docs/pendientes.md`](docs/pendientes.md).*
 
 ---
 

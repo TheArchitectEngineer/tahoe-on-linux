@@ -536,6 +536,170 @@ pub fn proc_kv_en_texto(buf: &[u8], key: &[u8]) -> u64 {
     0
 }
 
+/// Tamaños de estructuras de `AppleGraphicsDeviceControl` (AGDC) y `IOAccelDisplayPipe` (macOS 26).
+pub const AGDC_VENDOR_INFO_SIZE: usize = 0x2c;
+pub const AGDC_GPU_CAP_SIZE: usize = 0xdc;
+pub const AGDC_LOGICAL_DEV_CAPS_SIZE: usize = 0xb0;
+pub const AGDC_PIPELINE_CAP_SIZE: usize = 0x196c;
+pub const DP_TX_ARGS_SIZE: usize = 0x118;
+pub const DP_ASYNC_COMPLETE_MSG_SIZE: usize = 24 + 8 + 64 + 4 + 11 * 8;
+
+/// Construye la respuesta `kAGDCVendorInfo` (selector `0x1`, 44 bytes) para `IOPresentment`.
+/// `vendor = 2` (o `1` con `platform_id != 0x106b`) supera `ioPresentmentFindAGDCMatch`,
+/// `ioPresentmentPopulateIOFramebufferEntries` y `IOPresentmentCreateForRegistryID`.
+pub fn agdc_vendor_info(vendor: u32, platform_id: u16) -> [u8; AGDC_VENDOR_INFO_SIZE] {
+    let mut out = [0u8; AGDC_VENDOR_INFO_SIZE];
+    out[0x00..0x04].copy_from_slice(&1u32.to_le_bytes());
+    out[0x24..0x28].copy_from_slice(&u32::from(platform_id).to_le_bytes());
+    out[0x28..0x2c].copy_from_slice(&vendor.to_le_bytes());
+    out
+}
+
+/// Construye la respuesta `kAGDCGPUCapability` (selector `0x980`, 220 bytes):
+/// anuncia 1 framebuffer en `0x30` y su `IORegistryEntryID` en `0x3c`.
+pub fn agdc_gpu_capability(fb_reg_id: u64) -> [u8; AGDC_GPU_CAP_SIZE] {
+    let mut out = [0u8; AGDC_GPU_CAP_SIZE];
+    if fb_reg_id != 0 {
+        out[0x30..0x34].copy_from_slice(&1u32.to_le_bytes());
+        out[0x3c..0x44].copy_from_slice(&fb_reg_id.to_le_bytes());
+    }
+    out
+}
+
+/// Construye la respuesta de capacidades lógicas AGDC (selector `0x921`, 176 bytes):
+/// marca el destino activo y reporta las dimensiones `w × h` del panel virtual.
+pub fn agdc_logical_device_caps(pipe_idx: u32, w: u32, h: u32) -> [u8; AGDC_LOGICAL_DEV_CAPS_SIZE] {
+    let mut out = [0u8; AGDC_LOGICAL_DEV_CAPS_SIZE];
+    out[0x00..0x04].copy_from_slice(&pipe_idx.to_le_bytes());
+    out[0x10..0x14].copy_from_slice(&1u32.to_le_bytes());
+    out[0x1c..0x20].copy_from_slice(&w.to_le_bytes());
+    out[0x20..0x24].copy_from_slice(&h.to_le_bytes());
+    out[0x44..0x48].copy_from_slice(&w.to_le_bytes());
+    out[0x54..0x58].copy_from_slice(&h.to_le_bytes());
+    out
+}
+
+/// Construye la respuesta de capacidades del pipeline de pantalla AGDC (selector `0x711`, `0x196c` bytes).
+/// Solo anuncia el plano principal (`cap_bit == 0x10`) con soporte BGRA/BGRX/ARGB/XRGB (`0x0007_0007`);
+/// para bloques opcionales (escalador, gamma, CSC, etc.) devuelve `K_IO_RETURN_UNSUPPORTED` para que
+/// Metal realice la composición completa y entregue un `IOSurface` BGRA listo para presentar.
+pub fn agdc_pipeline_caps(in_hdr: &[u8], out: &mut [u8]) -> Result<usize, i32> {
+    if in_hdr.len() < 12 || out.len() < AGDC_PIPELINE_CAP_SIZE {
+        return Err(K_IO_RETURN_BAD_ARGUMENT);
+    }
+    let pipe_idx = u32::from_le_bytes(in_hdr[0..4].try_into().unwrap());
+    let cap_bit = u32::from_le_bytes(in_hdr[4..8].try_into().unwrap());
+    if cap_bit != 0x10 {
+        return Err(K_IO_RETURN_UNSUPPORTED);
+    }
+    out[..AGDC_PIPELINE_CAP_SIZE].fill(0);
+    out[0x00..0x04].copy_from_slice(&pipe_idx.to_le_bytes());
+    out[0x04..0x08].copy_from_slice(&cap_bit.to_le_bytes());
+    out[0x08..0x0c].copy_from_slice(&1u32.to_le_bytes()); // num_planes = 1
+    // Plano 0 en offset 0x0c (tamaño de entrada de plano = 0x32c):
+    let p = 0x0cusize;
+    out[p..p + 4].copy_from_slice(&1u32.to_le_bytes()); // AGDCExtendedCapabilityFlags = enabled
+    out[p + 0x04..p + 0x08].copy_from_slice(&1u32.to_le_bytes()); // AGDCPlaneBlendType
+    out[p + 0x1c..p + 0x24].copy_from_slice(&1u64.to_le_bytes()); // num_rgb_entries = 1
+    out[p + 0x34..p + 0x38].copy_from_slice(&0x0007_0007u32.to_le_bytes()); // BGRA/BGRX/ARGB/XRGB
+    Ok(AGDC_PIPELINE_CAP_SIZE)
+}
+
+/// Estado de un plano extraído de `IOAccelDisplayPipeTransactionEnd` (`0x118` bytes).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DpPlaneState {
+    pub kind: u32,
+    pub options: u32,
+    pub surface_id: u32,
+}
+
+/// Transacción parseada de `IOAccelDisplayPipeTransactionEnd` (selector `8`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DpTxParsed {
+    pub dirty_mask: u64,
+    pub tx_id: u32,
+    pub planes: [DpPlaneState; 2],
+    pub completion_block: u64,
+}
+
+impl DpTxParsed {
+    /// Devuelve el primer `IOSurfaceID` activo en los planos marcados (priorizando el plano 0).
+    pub fn primary_surface_id(&self) -> Option<u32> {
+        for (idx, pl) in self.planes.iter().enumerate() {
+            if (self.dirty_mask & (1u64 << idx)) != 0 && pl.kind != 0 && pl.surface_id != 0 {
+                return Some(pl.surface_id);
+            }
+        }
+        for pl in &self.planes {
+            if pl.kind != 0 && pl.surface_id != 0 {
+                return Some(pl.surface_id);
+            }
+        }
+        None
+    }
+}
+
+/// Parsea el búfer de `0x118` bytes enviado por `IOAccelDisplayPipeTransactionEnd` (selector `8`).
+pub fn parse_dp_tx_end(in_buf: &[u8]) -> Option<DpTxParsed> {
+    if in_buf.len() < DP_TX_ARGS_SIZE {
+        return None;
+    }
+    let dirty_mask = u64::from_le_bytes(in_buf[0x00..0x08].try_into().unwrap());
+    let tx_id = u32::from_le_bytes(in_buf[0x10..0x14].try_into().unwrap());
+    let mut planes = [DpPlaneState { kind: 0, options: 0, surface_id: 0 }; 2];
+    for (p, slot) in planes.iter_mut().enumerate() {
+        let off = 0x18 + p * 0x40;
+        slot.kind = u32::from_le_bytes(in_buf[off..off + 4].try_into().unwrap());
+        slot.options = u32::from_le_bytes(in_buf[off + 4..off + 8].try_into().unwrap());
+        slot.surface_id = u32::from_le_bytes(in_buf[off + 8..off + 12].try_into().unwrap());
+    }
+    let completion_block = u64::from_le_bytes(in_buf[0x100..0x108].try_into().unwrap());
+    Some(DpTxParsed { dirty_mask, tx_id, planes, completion_block })
+}
+
+/// Construye el mensaje Mach de compleción asíncrona (`kOSNotificationMessageID = 53`,
+/// `kIOAsyncCompletionNotificationType = 0x96`) esperado por `_IODispatchCalloutFromCFMessage`
+/// para invocar `__ioAccelDisplayPipeTransactionNotifyCallback` con 11 argumentos (`0xb`).
+pub fn dp_async_complete_msg(
+    wake: u32,
+    rref: &[u64; 8],
+    tx_id: u32,
+    completion_block: u64,
+    ts_ns: u64,
+) -> [u8; DP_ASYNC_COMPLETE_MSG_SIZE] {
+    let mut m = [0u8; DP_ASYNC_COMPLETE_MSG_SIZE];
+    // MachHdr (24 bytes): bits=0x11, size=188, remote=wake, local=0, voucher=0, id=53.
+    m[0..4].copy_from_slice(&0x11u32.to_le_bytes());
+    m[4..8].copy_from_slice(&(DP_ASYNC_COMPLETE_MSG_SIZE as u32).to_le_bytes());
+    m[8..12].copy_from_slice(&wake.to_le_bytes());
+    m[20..24].copy_from_slice(&53i32.to_le_bytes());
+    // OSNotificationHeader64 (offset 24): size=0, type=0x96, reference[8].
+    m[28..32].copy_from_slice(&0x96u32.to_le_bytes());
+    for (i, &val) in rref.iter().enumerate() {
+        m[32 + i * 8..40 + i * 8].copy_from_slice(&val.to_le_bytes());
+    }
+    // IOAsyncCompletionContent (offset 96): result=0 (4B), args[11] (88B en offset 100..188).
+    let args_off = 100usize;
+    let tx_word = u64::from(tx_id) | (u64::from(tx_id) << 32);
+    let args: [u64; 11] = [
+        completion_block,
+        tx_word,
+        ts_ns,
+        ts_ns,
+        ts_ns,
+        ts_ns,
+        ts_ns,
+        ts_ns,
+        1, // bit 0 de 0x0b -> compleción normal
+        0,
+        0,
+    ];
+    for (i, &a) in args.iter().enumerate() {
+        m[args_off + i * 8..args_off + (i + 1) * 8].copy_from_slice(&a.to_le_bytes());
+    }
+    m
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -630,5 +794,56 @@ mod tests {
         assert_eq!(thread_policy_defc(5), 0);
         assert_eq!(proc_kv_en_texto(b"MemTotal:   16384 kB\npgfault 9876\n", b"MemTotal"), 16384);
         assert_eq!(proc_kv_en_texto(b"MemTotal:   16384 kB\npgfault 9876\n", b"pgfault"), 9876);
+    }
+
+    #[test]
+    fn agdc_y_display_pipe_layouts() {
+        let vi = agdc_vendor_info(2, 0x8086);
+        assert_eq!(vi.len(), 0x2c);
+        assert_eq!(u32::from_le_bytes(vi[0..4].try_into().unwrap()), 1);
+        assert_eq!(u32::from_le_bytes(vi[0x24..0x28].try_into().unwrap()), 0x8086);
+        assert_eq!(u32::from_le_bytes(vi[0x28..0x2c].try_into().unwrap()), 2);
+
+        let gc = agdc_gpu_capability(0x1_0000_0123);
+        assert_eq!(gc.len(), 0xdc);
+        assert_eq!(u32::from_le_bytes(gc[0x30..0x34].try_into().unwrap()), 1);
+        assert_eq!(u64::from_le_bytes(gc[0x3c..0x44].try_into().unwrap()), 0x1_0000_0123);
+
+        let lc = agdc_logical_device_caps(0, FB_W, FB_H);
+        assert_eq!(lc.len(), 0xb0);
+        assert_eq!(u32::from_le_bytes(lc[0x10..0x14].try_into().unwrap()), 1);
+        assert_eq!(u32::from_le_bytes(lc[0x44..0x48].try_into().unwrap()), FB_W);
+        assert_eq!(u32::from_le_bytes(lc[0x54..0x58].try_into().unwrap()), FB_H);
+
+        let mut in_hdr = [0u8; 12];
+        in_hdr[4..8].copy_from_slice(&0x10u32.to_le_bytes());
+        in_hdr[8..12].copy_from_slice(&8u32.to_le_bytes());
+        let mut pbuf = vec![0u8; AGDC_PIPELINE_CAP_SIZE];
+        assert_eq!(agdc_pipeline_caps(&in_hdr, &mut pbuf), Ok(AGDC_PIPELINE_CAP_SIZE));
+        assert_eq!(u32::from_le_bytes(pbuf[0x08..0x0c].try_into().unwrap()), 1);
+        assert_eq!(u32::from_le_bytes(pbuf[0x40..0x44].try_into().unwrap()), 0x0007_0007);
+        in_hdr[4..8].copy_from_slice(&0x08u32.to_le_bytes());
+        assert_eq!(agdc_pipeline_caps(&in_hdr, &mut pbuf), Err(K_IO_RETURN_UNSUPPORTED));
+
+        let mut tx = [0u8; DP_TX_ARGS_SIZE];
+        tx[0x00..0x08].copy_from_slice(&1u64.to_le_bytes());
+        tx[0x10..0x14].copy_from_slice(&7u32.to_le_bytes());
+        tx[0x18..0x1c].copy_from_slice(&1u32.to_le_bytes());
+        tx[0x20..0x24].copy_from_slice(&42u32.to_le_bytes());
+        tx[0x100..0x108].copy_from_slice(&0x1234_5678u64.to_le_bytes());
+        let parsed = parse_dp_tx_end(&tx).unwrap();
+        assert_eq!(parsed.tx_id, 7);
+        assert_eq!(parsed.primary_surface_id(), Some(42));
+        assert_eq!(parsed.completion_block, 0x1234_5678);
+
+        let rref = [0, 0x7ff8_0b16_9fa8, 0x6000_0000_1234, 0, 0, 0, 0, 0];
+        let msg = dp_async_complete_msg(0x903, &rref, 7, 0x1234_5678, 999);
+        assert_eq!(msg.len(), 188);
+        assert_eq!(u32::from_le_bytes(msg[4..8].try_into().unwrap()), 188);
+        assert_eq!(i32::from_le_bytes(msg[20..24].try_into().unwrap()), 53);
+        assert_eq!(u32::from_le_bytes(msg[28..32].try_into().unwrap()), 0x96);
+        assert_eq!(u64::from_le_bytes(msg[100..108].try_into().unwrap()), 0x1234_5678);
+        assert_eq!(u32::from_le_bytes(msg[108..112].try_into().unwrap()), 7);
+        assert_eq!(u64::from_le_bytes(msg[164..172].try_into().unwrap()), 1);
     }
 }

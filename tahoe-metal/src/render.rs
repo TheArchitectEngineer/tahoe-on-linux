@@ -9,7 +9,7 @@ use std::ffi::{c_char, c_int, c_void};
 use std::sync::{Mutex, OnceLock};
 
 use crate::canal::{self, protocolo};
-use crate::clases::{self, crear, estado, nueva_clase, nuevo_id, poner_error, retener, soltar, Clase, CommandBuffer, ConEtiqueta, Encoder, Funcion, Metodo};
+use crate::clases::{self, crear, estado, limpiar_error, nueva_clase, nuevo_id, poner_error, retener, soltar, Clase, CommandBuffer, ConEtiqueta, Encoder, Funcion, Metodo};
 use crate::objc::{self, Bool, Class, Id, Imp, Sel};
 use crate::registro;
 use protocolo::{clase, orden, tipo, Escritor};
@@ -174,6 +174,29 @@ fn nueva_textura(desc: Id, superficie: Id, plano: u64) -> Id {
 
 extern "C-unwind" fn dev_textura(_this: Id, _cmd: Sel, desc: Id) -> Id {
     nueva_textura(desc, std::ptr::null_mut(), 0)
+}
+extern "C-unwind" fn buf_textura(this: Id, _cmd: Sel, desc: Id, offset: u64, bpr: u64) -> Id {
+    let tex = nueva_textura(desc, std::ptr::null_mut(), 0);
+    if tex.is_null() {
+        return tex;
+    }
+    if let (Some(bu), Some(tx)) = (estado::<clases::Buffer>(this), estado::<Textura>(tex)) {
+        clases::sincronizar_buffer(bu);
+        let off = offset as usize;
+        let fila = bpr as usize;
+        let tam = fila.saturating_mul(tx.alto as usize);
+        if off < bu.len && tam > 0 {
+            let disp = (bu.len - off).min(tam);
+            // SAFETY: bu.ptr es válido hasta bu.len.
+            let datos = unsafe { std::slice::from_raw_parts(bu.ptr.add(off), disp) };
+            let mut e = Escritor::default();
+            e.u32(tx.id).u32(0).u32(0).u32(0).u32(0).u32(0).u32(tx.ancho as u32).u32(tx.alto as u32).u32(1).u32(bpr as u32).bytes(datos);
+            if let Err(er) = pedir(tipo::TEXTURA_SUBIR, &e.0) {
+                registro(&format!("buffer->textura subir: {er}"));
+            }
+        }
+    }
+    tex
 }
 extern "C-unwind" fn dev_textura_superficie(_this: Id, _cmd: Sel, desc: Id, sup: Id, plano: u64) -> Id {
     nueva_textura(desc, sup, plano)
@@ -377,6 +400,7 @@ fn serializar_constantes(valores: Id) -> Vec<u8> {
 }
 
 extern "C-unwind" fn bib_funcion_constantes(this: Id, cmd: Sel, nombre: Id, valores: Id, error: *mut Id) -> Id {
+    limpiar_error(error);
     // SAFETY: newFunctionWithName: de nuestra biblioteca.
     let f: Id = unsafe { objc::m1(this, "newFunctionWithName:", nombre) };
     let _ = cmd;
@@ -424,6 +448,7 @@ fn funcion(f: Id, e: &mut Escritor) {
 }
 
 fn nuevo_pipeline_render(d: Id, error: *mut Id) -> Id {
+    limpiar_error(error);
     let id = nuevo_id();
     let mut e = Escritor::default();
     e.u32(id);
@@ -525,6 +550,7 @@ extern "C-unwind" fn cb_render(this: Id, _cmd: Sel, d: Id) -> Id {
             let a: Id = objc::m1(cas, "objectAtIndexedSubscript:", i);
             let t: Id = objc::m0(a, "texture");
             let Some(tx) = estado::<Textura>(t) else { continue };
+            clases::retener_cb_obj(this, t);
             let cc: MTLClearColor = objc::m0_stret(a, "clearColor");
             colores.push((tx.id, objc::m0::<u64>(a, "level") as u32, objc::m0::<u64>(a, "slice") as u32, objc::m0::<u64>(a, "loadAction") as u32, objc::m0::<u64>(a, "storeAction") as u32, [cc.r as f32, cc.g as f32, cc.b as f32, cc.a as f32]));
         }
@@ -544,12 +570,15 @@ extern "C-unwind" fn cb_render(this: Id, _cmd: Sel, d: Id) -> Id {
 }
 
 extern "C-unwind" fn ren_pipeline(this: Id, _cmd: Sel, p: Id) {
+    clases::retener_en_cb(this, p);
     if let (Some(o), Some(pl)) = (ordenes(this), estado::<PipelineRender>(p)) {
         o.u32(orden::PIPELINE_RENDER).u32(pl.id);
     }
 }
 fn buffer_etapa(this: Id, etapa: u32, b: Id, off: u64, idx: u64) {
+    clases::retener_en_cb(this, b);
     if let (Some(o), Some(bu)) = (ordenes(this), estado::<clases::Buffer>(b)) {
+        clases::sincronizar_buffer(bu);
         o.u32(orden::BUFFER_ETAPA).u32(etapa).u32(idx as u32).u32(bu.id).u64(off);
     }
 }
@@ -561,11 +590,13 @@ fn bytes_etapa(this: Id, etapa: u32, p: *const u8, len: u64, idx: u64) {
     }
 }
 fn textura_etapa(this: Id, etapa: u32, t: Id, idx: u64) {
+    clases::retener_en_cb(this, t);
     if let (Some(o), Some(tx)) = (ordenes(this), estado::<Textura>(t)) {
         o.u32(orden::TEXTURA_ETAPA).u32(etapa).u32(idx as u32).u32(tx.id);
     }
 }
 fn sampler_etapa(this: Id, etapa: u32, s: Id, idx: u64) {
+    clases::retener_en_cb(this, s);
     if let (Some(o), Some(sm)) = (ordenes(this), estado::<Sampler>(s)) {
         o.u32(orden::SAMPLER_ETAPA).u32(etapa).u32(idx as u32).u32(sm.id);
     }
@@ -635,7 +666,9 @@ extern "C-unwind" fn ren_dibujar_inst_base(this: Id, _cmd: Sel, p: u64, primero:
 }
 #[allow(clippy::too_many_arguments)]
 fn dibujar_indices(this: Id, prim: u64, cuenta: u64, tipo_i: u64, b: Id, off: u64, inst: u64, base: i64, pinst: u64) {
+    clases::retener_en_cb(this, b);
     if let (Some(o), Some(bu)) = (ordenes(this), estado::<clases::Buffer>(b)) {
+        clases::sincronizar_buffer(bu);
         o.u32(orden::DIBUJAR_INDICES).u32(prim as u32).u32(cuenta as u32).u32(tipo_i as u32).u32(bu.id).u64(off).u32(inst as u32).u32(base as i32 as u32).u32(pinst as u32);
     }
 }
@@ -657,6 +690,69 @@ extern "C-unwind" fn ren_fin(this: Id, _cmd: Sel) {
 extern "C-unwind" fn ren_nada_u(_this: Id, _cmd: Sel, _x: u64) {}
 extern "C-unwind" fn ren_nada_o(_this: Id, _cmd: Sel, _x: Id) {}
 extern "C-unwind" fn ren_color(_this: Id, _cmd: Sel, _r: f32, _g: f32, _b: f32, _a: f32) {}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+struct MTLOrigin {
+    x: u64,
+    y: u64,
+    z: u64,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn blit_copiar_buf_tex(this: Id, buf: Id, off: u64, bpr: u64, tam: clases::MTLSize, tex: Id, capa: u64, nivel: u64, origen: MTLOrigin) {
+    clases::retener_en_cb(this, buf);
+    clases::retener_en_cb(this, tex);
+    if let (Some(o), Some(bu), Some(tx)) = (ordenes(this), estado::<clases::Buffer>(buf), estado::<Textura>(tex)) {
+        clases::sincronizar_buffer(bu);
+        o.u32(orden::COPIA_BUF_TEX)
+            .u32(bu.id)
+            .u64(off)
+            .u32(bpr as u32)
+            .u32(tx.id)
+            .u32(capa as u32)
+            .u32(nivel as u32)
+            .u32(origen.x as u32)
+            .u32(origen.y as u32)
+            .u32(origen.z as u32)
+            .u32(tam.w as u32)
+            .u32(tam.h as u32)
+            .u32(tam.d as u32);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+extern "C-unwind" fn blit_buf_a_tex(
+    this: Id, _cmd: Sel,
+    buf: Id, off: u64, bpr: u64, _bpi: u64, tam: clases::MTLSize,
+    tex: Id, capa: u64, nivel: u64, origen: MTLOrigin,
+) {
+    blit_copiar_buf_tex(this, buf, off, bpr, tam, tex, capa, nivel, origen);
+}
+
+#[allow(clippy::too_many_arguments)]
+extern "C-unwind" fn blit_buf_a_tex_opt(
+    this: Id, _cmd: Sel,
+    buf: Id, off: u64, bpr: u64, _bpi: u64, tam: clases::MTLSize,
+    tex: Id, capa: u64, nivel: u64, origen: MTLOrigin, _opts: u64,
+) {
+    blit_copiar_buf_tex(this, buf, off, bpr, tam, tex, capa, nivel, origen);
+}
+
+pub struct DepthStencil {
+    etiqueta: Id,
+}
+con_etiqueta!(DepthStencil);
+impl Drop for DepthStencil {
+    fn drop(&mut self) {
+        soltar(self.etiqueta);
+    }
+}
+static CLASE_DS: OnceLock<Clase> = OnceLock::new();
+extern "C-unwind" fn dev_depth_stencil(_this: Id, _cmd: Sel, _d: Id) -> Id {
+    let Some(c) = CLASE_DS.get() else { return std::ptr::null_mut() };
+    crear(c, DepthStencil { etiqueta: std::ptr::null_mut() })
+}
 
 // ------------------------------------------------------------------ registro
 
@@ -683,6 +779,9 @@ pub fn registrar(dispositivo: Class) {
         ("usage", tex_uso as Imp, "Q@:"),
         ("storageMode", tex_almacen as Imp, "Q@:"),
         ("iosurface", tex_superficie as Imp, "^v@:"),
+        ("protectionOptions", clases::cero as Imp, "Q@:"),
+        ("didModifyData", clases::nada as Imp, "v@:"),
+        ("setResponsibleProcess:", clases::nada_u as Imp, "v@:i"),
         ("iosurfacePlane", tex_plano as Imp, "Q@:"),
         ("parentTexture", tex_nil as Imp, "@@:"),
         ("buffer", tex_nil as Imp, "@@:"),
@@ -746,5 +845,23 @@ pub fn registrar(dispositivo: Class) {
         objc::metodo(dispositivo, n, imp, t);
     }
     objc::metodo(clases::clases().biblioteca.cls, "newFunctionWithName:constantValues:error:", bib_funcion_constantes as Imp, "@@:@@^@");
+    let mut ds: Vec<Metodo> = Vec::new();
+    etq(&mut ds, clases::etiqueta::<DepthStencil> as Imp, clases::poner_etiqueta::<DepthStencil> as Imp);
+    let _ = CLASE_DS.set(nueva_clase("TahoeMTLDepthStencilState", &["MTLDepthStencilState"], &ds));
+    objc::metodo(dispositivo, "newDepthStencilStateWithDescriptor:", dev_depth_stencil as Imp, "@@:@");
     objc::metodo(clases::clases().cb.cls, "renderCommandEncoderWithDescriptor:", cb_render as Imp, "@@:@");
+    objc::metodo(clases::clases().buffer.cls, "newTextureWithDescriptor:offset:bytesPerRow:", buf_textura as Imp, "@@:@QQ");
+    objc::metodo(clases::clases().buffer.cls, "newTiledTextureWithDescriptor:offset:bytesPerRow:", buf_textura as Imp, "@@:@QQ");
+    objc::metodo(
+        clases::clases().blit.cls,
+        "copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:",
+        blit_buf_a_tex as Imp,
+        "v@:@QQQ{MTLSize=QQQ}@QQ{MTLOrigin=QQQ}",
+    );
+    objc::metodo(
+        clases::clases().blit.cls,
+        "copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:options:",
+        blit_buf_a_tex_opt as Imp,
+        "v@:@QQQ{MTLSize=QQQ}@QQ{MTLOrigin=QQQ}Q",
+    );
 }

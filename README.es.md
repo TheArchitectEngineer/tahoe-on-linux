@@ -87,7 +87,7 @@ WindowServer Anonymous: 35.2 MB -> 35.3 MB (0.0 MB más)
 | **Red y DNS automáticos al arranque** | `configd` (`IPConfiguration` + `IPMonitor`) + `/dev/bpf*` virtual con respuestas ARP reales + `SIOC*` de XNU + `PF_ROUTE` + NECP: en arranque limpio alcanza `IsPublished: TRUE`, `RouterARPVerified: TRUE`, `scutil --dns` `Reachable`, `dig`/`dscacheutil` resuelven IPv4 y **`curl -fsSLI https://example.com` → `HTTP/2 200`**. | [`validacion_red_auto.out`](tools/colab/logs/validacion_red_auto.out) |
 | **Introspección y scripting** | `lsof` (archivos, PTY, sockets IPv4/IPv6, listado global con `launchd`), `vmmap -summary` (propio e inter-proceso sobre `bash` y `launchd` PID 1), `powermetrics -n 1 -i 100`, `JavaScriptCore` (`jsc` JIT + Wasm), `osascript` (AppleScript y JXA + Foundation), `ruby 2.6.10`, `sqlite3`, `zsh`. | [`validacion_vmmap.out`](tools/colab/logs/validacion_vmmap.out) |
 | **Puente IOKit Linux, discos y llaveros** | `TahoeLinuxHostBridge` (kernel/CPU/RAM/distro de Linux en vivo), `AppleSmartBattery`, `disk2`/`disk2s1` montado en `/Volumes/Linux` (`ro` por omisión, `--linux-rw`, `--sin-linux`). `diskutil_completo.sh` **11/11** (`APFS Capacity Consumed` con tamaños reales), `iokit_linux.sh` **9/9**, desbloqueo de `System.keychain` OK y `0` huérfanos en `/dev/shm`. | [`validacion_clt.out`](tools/colab/logs/validacion_clt.out) |
-| **Metal 2 → Vulkan (Rust)** | Traductor AIR → SPIR-V `tahoe-gpu` (QuartzCore **156/156 válidos** con `spirv-val`) + driver `tahoe-metal`: cómputo y render de triángulo verificados de punta a punta en Intel HD 4400 (`hasvk`) y `llvmpipe`. Compositor Metal de WindowServer (`IOPresentment`) en progreso. | [`tahoe-metal/LEEME.md`](tahoe-metal/LEEME.md) |
+| **Metal 2 → Vulkan (Rust) e IOPresentment** | Traductor AIR → SPIR-V `tahoe-gpu` (QuartzCore **156/156 válidos** con `spirv-val`) + driver `tahoe-metal` + `IOPresentment` (`GPUWrangler`, `AGDC`, `IOAccelDisplayPipe`): `WindowServer` compone fotogramas RGB reales en Vulkan vía Metal (`IOSurface` → `/dev/shm/tahoe-fb-*`, `FbHdr.seq` avanzando, `metalprobe render` `RC=0`, fallback CPU intacto, `0` fugas en `/dev/shm`). | [`validacion_iopresentment.out`](tools/colab/logs/validacion_iopresentment.out) |
 
 ---
 
@@ -147,7 +147,7 @@ export LIMAC_ROOT=/ruta/a/macos26
 | Ruta | Descripción |
 |---|---|
 | [`limac/`](limac/) | CLI/TUI unificado estilo LazyVim en Rust (`ratatui` + `crossterm` + `clap`, EN/ES). |
-| [`tahoe-run/nucleo/`](tahoe-run/nucleo/) | Capa de compatibilidad 100 % Rust en espacio de usuario (`no_std` staticlib + 183 pruebas unitarias): syscalls BSD, Mach IPC/VM, IOKit, BPF/NECP, AMFI, CodeSign y APFS/firmlinks. |
+| [`tahoe-run/nucleo/`](tahoe-run/nucleo/) | Capa de compatibilidad 100 % Rust en espacio de usuario (`no_std` staticlib + 184 pruebas unitarias): syscalls BSD, Mach IPC/VM, IOKit, BPF/NECP, AMFI, CodeSign y APFS/firmlinks. |
 | [`tahoe-gpu/`](tahoe-gpu/) | Servidor GPU Vulkan en Rust y traductor de shaders Apple Metal AIR → SPIR-V. |
 | [`tahoe-metal/`](tahoe-metal/) | Bundle driver Metal 2 invitado (`TahoeMetal.bundle`) que conecta Metal de macOS con `tahoe-gpu`. |
 | [`tahoe-audio/`](tahoe-audio/) | `AudioServerPlugIn` CoreAudio HAL 100 % Rust `no_std` (`TahoeAudio.driver`) que envía el audio PCM de `coreaudiod` a PipeWire/PulseAudio/ALSA en Linux (`tools/tahoe_audio_srv.py`). |
@@ -165,7 +165,7 @@ La meta a largo plazo es un escritorio gráfico completo de macOS dentro de una 
 
 ![Primera imagen: el cursor de macOS 26 dibujado por WindowServer en el framebuffer emulado](docs/capturas/2026-10-11-primer-cursor.png)
 
-*Prioridad actual: estabilizar la shell completa, la cadena de herramientas de desarrollo y las regresiones de Recovery/macOS antes de completar la composición Metal `IOPresentment` y el escritorio gráfico. Consulta los [Issues abiertos en GitHub](https://github.com/ediwiuwj/limac/issues) y [`docs/pendientes.md`](docs/pendientes.md).*
+*La composición Metal sobre Vulkan vía `IOPresentment` en `WindowServer` ya está operativa con `TAHOE_METAL` (manteniendo el fallback por CPU cuando está desactivado). Siguiente hito gráfico: sesión de escritorio completa (`loginwindow`/`Dock`/`Finder`) y cobertura completa de Metal 2. Consulta los [Issues abiertos en GitHub](https://github.com/ediwiuwj/limac/issues) y [`docs/pendientes.md`](docs/pendientes.md).*
 
 ---
 

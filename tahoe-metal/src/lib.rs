@@ -85,16 +85,23 @@ extern "C-unwind" fn nuevo_buffer_datos(_this: Id, _cmd: Sel, p: *const u8, len:
         std::ptr::null_mut()
     })
 }
+extern "C-unwind" fn nuevo_buffer_sin_copia(_this: Id, _cmd: Sel, p: *mut c_void, len: u64, opciones: u64, dealloc: *mut c_void) -> Id {
+    clases::nuevo_buffer_sin_copia(p, len as usize, opciones, dealloc).unwrap_or_else(|e| {
+        registro(&format!("newBufferWithBytesNoCopy:length:{len}: {e}"));
+        std::ptr::null_mut()
+    })
+}
 extern "C-unwind" fn biblioteca_datos(_this: Id, _cmd: Sel, datos: Id, error: *mut Id) -> Id {
     // SAFETY: datos es un dispatch_data_t.
     let v = unsafe { clases::bytes_de_dispatch_data(datos) };
     clases::nueva_biblioteca(&v, error)
 }
 fn biblioteca_ruta(ruta: &str, error: *mut Id) -> Id {
+    clases::limpiar_error(error);
     match std::fs::read(ruta) {
         Ok(v) => clases::nueva_biblioteca(&v, error),
         Err(e) => {
-            registro(&format!("biblioteca {ruta}: {e}"));
+            clases::poner_error(error, &format!("biblioteca {ruta}: {e}"));
             std::ptr::null_mut()
         }
     }
@@ -150,14 +157,27 @@ extern "C-unwind" fn perfil(_this: Id, _cmd: Sel) -> u64 {
 static PUERTO: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 extern "C-unwind" fn puerto_acelerador(_this: Id, _cmd: Sel) -> u32 {
-    PUERTO.load(std::sync::atomic::Ordering::Relaxed)
+    let p = PUERTO.load(std::sync::atomic::Ordering::Relaxed);
+    if p != 0 {
+        return p;
+    }
+    canal::gpu_ya().map(|g| g.servicio).unwrap_or(0)
 }
 
-static SERVICIO: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+// _setAcceleratorService: recibe un puntero ObjC (MTLIOAccelService*), NO un puerto Mach io_service_t.
+static SERVICIO_OBJ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-extern "C-unwind" fn poner_servicio(_this: Id, _cmd: Sel, servicio: u32) {
-    registro(&format!("_setAcceleratorService:{servicio:#x}"));
-    SERVICIO.store(servicio, std::sync::atomic::Ordering::Relaxed);
+extern "C-unwind" fn poner_servicio(_this: Id, _cmd: Sel, servicio: Id) {
+    registro(&format!("_setAcceleratorService:{servicio:?}"));
+    SERVICIO_OBJ.store(servicio as usize, std::sync::atomic::Ordering::Relaxed);
+}
+
+extern "C-unwind" fn propagar_prioridad(_this: Id, _cmd: Sel, _v: Bool) {}
+
+// -[_MTLDevice _deviceWrapper] devuelve nil; MTLIOAccelDevice devuelve self (o su wrapper).
+// MTLCopyDeviceForRegistryID llama [[service weakDevice] _deviceWrapper] y sin esto devuelve nil.
+extern "C-unwind" fn envoltorio_dispositivo(this: Id, _cmd: Sel) -> Id {
+    this
 }
 
 /// Selectores que la clase no tiene: firma genérica (devuelve un objeto) para que lleguen a forwardInvocation:.
@@ -229,7 +249,9 @@ extern "C" fn registrar() {
         objc::metodo(cls, "initWithAcceleratorPort:", init_con_puerto as *const c_void, "@@:I");
         objc::metodo(cls, "name", nombre as *const c_void, "@@:");
         objc::metodo(cls, "acceleratorPort", puerto_acelerador as *const c_void, "I@:");
-        objc::metodo(cls, "_setAcceleratorService:", poner_servicio as *const c_void, "v@:I");
+        objc::metodo(cls, "_setAcceleratorService:", poner_servicio as *const c_void, "v@:@");
+        objc::metodo(cls, "compilerPropagatesThreadPriority:", propagar_prioridad as *const c_void, "v@:c");
+        objc::metodo(cls, "_deviceWrapper", envoltorio_dispositivo as *const c_void, "@@:");
         objc::metodo(cls, "registryID", registry_id as *const c_void, "Q@:");
         objc::metodo(cls, "maxBufferLength", max_buffer as *const c_void, "Q@:");
         objc::metodo(cls, "featureProfile", perfil as *const c_void, "Q@:");
@@ -238,6 +260,9 @@ extern "C" fn registrar() {
             ("newCommandQueueWithMaxCommandBufferCount:", nueva_cola_max as *const c_void, "@@:Q"),
             ("newBufferWithLength:options:", nuevo_buffer as *const c_void, "@@:QQ"),
             ("newBufferWithBytes:length:options:", nuevo_buffer_datos as *const c_void, "@@:^vQQ"),
+            ("newBufferWithBytesNoCopy:length:options:deallocator:", nuevo_buffer_sin_copia as *const c_void, "@@:^vQQ@?"),
+            ("supportPriorityBand", no as *const c_void, "c@:"),
+            ("peerGroupID", clases::cero as *const c_void, "Q@:"),
             ("newLibraryWithData:error:", biblioteca_datos as *const c_void, "@@:@^@"),
             ("newLibraryWithFile:error:", biblioteca_archivo as *const c_void, "@@:@^@"),
             ("newLibraryWithURL:error:", biblioteca_url as *const c_void, "@@:@^@"),

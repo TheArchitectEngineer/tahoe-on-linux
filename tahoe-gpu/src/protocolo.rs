@@ -110,6 +110,8 @@ pub mod orden {
     pub const DIBUJAR_INDICES: u32 = 21;
     /// fin del pase de render (se ejecuta)
     pub const FIN_PASE: u32 = 22;
+    /// copia buffer → textura {u32 buf, u64 off, u32 bpr, u32 tex, u32 capa, u32 nivel, 3×u32 origen, 3×u32 tamaño}
+    pub const COPIA_BUF_TEX: u32 = 23;
 }
 
 /// Lo que el servidor cuenta de la GPU (MTLDevice: name, registryID, maxBufferLength...).

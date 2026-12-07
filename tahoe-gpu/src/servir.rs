@@ -551,6 +551,22 @@ impl Cliente {
                         let bb = self.buffers.get(&b).and_then(|x| x.buf.as_ref()).ok_or("buffer de destino desconocido")?;
                         m.copiar_buffer(ba, ao, bb, bo, n)?;
                     }
+                    orden::COPIA_BUF_TEX => {
+                        let buf_id = l.u32().map_err(e)?;
+                        let off = l.u64().map_err(e)?;
+                        let bpr = l.u32().map_err(e)?;
+                        let tex_id = l.u32().map_err(e)?;
+                        let capa = l.u32().map_err(e)?;
+                        let nivel = l.u32().map_err(e)?;
+                        let (ox, oy, oz) = (l.u32().map_err(e)? as i32, l.u32().map_err(e)? as i32, l.u32().map_err(e)? as i32);
+                        let (w, h, d) = (l.u32().map_err(e)?, l.u32().map_err(e)?, l.u32().map_err(e)?);
+                        let ba = self.buffers.get(&buf_id).and_then(|x| x.buf.as_ref()).ok_or("buffer de origen desconocido")?;
+                        let tx = self.texturas.get(&tex_id).ok_or("textura de destino desconocida")?;
+                        let bpp = tx.t.bpp.max(1);
+                        let fila = if bpr > 0 { bpr / bpp } else { w };
+                        m.copiar_region(&tx.t, ba, off, fila, nivel, capa, [ox, oy, oz], [w, h, d.max(1)], true)?;
+                        Self::sincronizar(&m, tx, false)?;
+                    }
                     orden::FIN => {
                         enl = Default::default();
                         pipeline = None;

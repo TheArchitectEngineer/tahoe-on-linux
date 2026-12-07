@@ -93,7 +93,9 @@ if [ -n "$TAHOE_METAL" ]; then
 	OSK_ENV+=(TAHOE_METAL="$(readlink -f "$TAHOE_METAL")")
 	TAHOE_GPU_SOCK="${TAHOE_GPU_SOCK:-/dev/shm/tahoe-gpu-$(id -u).sock}"
 	OSK_ENV+=(TAHOE_GPU_SOCK="$TAHOE_GPU_SOCK")
+	[ -n "${TAHOE_METAL_LOG:-}" ] && OSK_ENV+=(TAHOE_METAL_LOG="$TAHOE_METAL_LOG")
 fi
+[ -n "${TAHOE_IOKIT:-}" ] && OSK_ENV+=(TAHOE_IOKIT="$TAHOE_IOKIT")
 # Driver de audio HAL (tahoe-audio): carpeta del anfitrión con TahoeAudio.driver; con ella coreaudiod
 # ve el dispositivo «Tahoe Linux Audio» y envía PCM 48 kHz estéreo por TAHOE_AUDIO_SOCK al servidor
 # Linux (PipeWire/PulseAudio/ALSA o WAV).
