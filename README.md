@@ -159,13 +159,22 @@ export LIMAC_ROOT=/path/to/macos26
 
 ---
 
-## Early Graphical Milestone (Long-Term Goal)
+## Graphical Milestone (Live macOS 26 Login Screen on Linux)
 
-The long-term goal is a full graphical macOS desktop inside a Linux window with Metal-on-Vulkan compositing. `WindowServer` already boots without crashing (`Anonymous` memory steady at ~35 MB), maps the emulated framebuffer (`IONDRVFramebuffer` / `IOSurface`), and renders the software cursor (keyboard & mouse HID events wired via `tools/tahoe-view`):
+The long-term goal is a full graphical macOS desktop inside a Linux window with Metal-on-Vulkan compositing. `WindowServer`, `loginwindow`, and `SecurityAgent` already boot cleanly (`Anonymous` memory steady at ~35 MB), render the full **macOS 26 Tahoe login screen** on the emulated `1280×800` framebuffer, and accept live HID keyboard and mouse input (`tools/tahoe-view` / `tools/diag/entrada.py`):
+
+![macOS 26 Tahoe login screen rendered natively on Linux via LiMac](docs/capturas/2026-12-06-login-macos26.png)
+
+![Interactive password entry on macOS 26 login screen via emulated HID keyboard and mouse](docs/capturas/2026-12-06-login-password-hid.png)
+
+<details>
+<summary>First historical screenshot (Oct 11, 2026 — first cursor drawn by WindowServer)</summary>
 
 ![First image: macOS 26 cursor drawn by WindowServer on the emulated framebuffer](docs/capturas/2026-10-11-primer-cursor.png)
 
-*`IOPresentment` Metal-on-Vulkan compositing in `WindowServer` is now active with `TAHOE_METAL` (keeping the CPU fallback intact when disabled). Next graphical milestone: full desktop session (`loginwindow`/`Dock`/`Finder`) and complete Metal 2 feature coverage. See open [GitHub Issues](https://github.com/ediwiuwj/limac/issues) and [`docs/pendientes.md`](docs/pendientes.md).*
+</details>
+
+*`IOPresentment` Metal-on-Vulkan compositing in `WindowServer` is active with `TAHOE_METAL` (keeping the CPU fallback intact when disabled). Next graphical milestone: completing the post-login handoff into `Dock` and `Finder` ([Issue #14](https://github.com/ediwiuwj/limac/issues/14)) and full Metal 2 feature coverage ([Issue #17](https://github.com/ediwiuwj/limac/issues/17)). See [`docs/pendientes.md`](docs/pendientes.md).*
 
 ---
 

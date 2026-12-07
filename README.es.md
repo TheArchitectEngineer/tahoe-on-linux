@@ -159,13 +159,22 @@ export LIMAC_ROOT=/ruta/a/macos26
 
 ---
 
-## Primer hito gráfico (objetivo a largo plazo)
+## Hito gráfico (pantalla real de inicio de sesión de macOS 26 en Linux)
 
-La meta a largo plazo es un escritorio gráfico completo de macOS dentro de una ventana de Linux con composición Metal sobre Vulkan. `WindowServer` ya arranca sin caerse (memoria `Anonymous` estable en ~35 MB), mapea el framebuffer emulado (`IONDRVFramebuffer` / `IOSurface`) y dibuja el cursor por software (teclado y ratón HID conectados vía `tools/tahoe-view`):
+La meta a largo plazo es un escritorio gráfico completo de macOS dentro de una ventana de Linux con composición Metal sobre Vulkan. `WindowServer`, `loginwindow` y `SecurityAgent` ya arrancan sin caerse (memoria `Anonymous` estable en ~35 MB), renderizan la **pantalla completa de inicio de sesión de macOS 26 Tahoe** en el framebuffer emulado de `1280×800` y reciben entrada real de teclado y ratón HID (`tools/tahoe-view` / `tools/diag/entrada.py`):
+
+![Pantalla de inicio de sesión de macOS 26 Tahoe renderizada nativamente en Linux con LiMac](docs/capturas/2026-12-06-login-macos26.png)
+
+![Escritura interactiva de contraseña en la pantalla de login de macOS 26 mediante teclado y ratón HID emulados](docs/capturas/2026-12-06-login-password-hid.png)
+
+<details>
+<summary>Primera captura histórica (11 oct 2026 — primer cursor dibujado por WindowServer)</summary>
 
 ![Primera imagen: el cursor de macOS 26 dibujado por WindowServer en el framebuffer emulado](docs/capturas/2026-10-11-primer-cursor.png)
 
-*La composición Metal sobre Vulkan vía `IOPresentment` en `WindowServer` ya está operativa con `TAHOE_METAL` (manteniendo el fallback por CPU cuando está desactivado). Siguiente hito gráfico: sesión de escritorio completa (`loginwindow`/`Dock`/`Finder`) y cobertura completa de Metal 2. Consulta los [Issues abiertos en GitHub](https://github.com/ediwiuwj/limac/issues) y [`docs/pendientes.md`](docs/pendientes.md).*
+</details>
+
+*La composición Metal sobre Vulkan vía `IOPresentment` en `WindowServer` está operativa con `TAHOE_METAL` (manteniendo el fallback por CPU cuando está desactivado). Siguiente hito gráfico: completar el traspaso tras el inicio de sesión hacia `Dock` y `Finder` ([Issue #14](https://github.com/ediwiuwj/limac/issues/14)) y la cobertura completa de Metal 2 ([Issue #17](https://github.com/ediwiuwj/limac/issues/17)). Consulta [`docs/pendientes.md`](docs/pendientes.md).*
 
 ---
 
